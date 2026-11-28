@@ -43,6 +43,10 @@ KINDS = (
 )
 REVIEW_STATES = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}
 
+# GitHub re-runs only up to 30 days after the initial run; one hour less keeps host clock drift
+# and a run of exactly 30 days from sending a POST that would earn a 403 (host-wide policy HOLD).
+_RERUN_WINDOW = timedelta(days=30) - timedelta(hours=1)
+
 _PARTIAL_TEST_RE = re.compile(
     r"(?i)(?:\bfollowup\w*\b|\bdialog[- ]?test\b|\bteilmenge\b|"
     r"\bpartial\s+(?:test|tests|suite|run)\b|\bsubset\b|\bsingle[- ]test\b|"
@@ -541,7 +545,7 @@ def exec_rerun(transport, params: dict, config: dict):
     # unreadable timestamp changes nothing: the request goes out as before.
     try:
         started = datetime.fromisoformat(str(run.get("created_at")).replace("Z", "+00:00"))
-        if datetime.now(timezone.utc) - started > timedelta(days=30):
+        if datetime.now(timezone.utc) - started > _RERUN_WINDOW:
             return None, "run is outside the 30-day re-run window; not re-run"
     except ValueError:
         pass

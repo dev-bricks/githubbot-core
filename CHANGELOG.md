@@ -8,6 +8,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), [Semantic Vers
 
 ### Behoben / Fixed
 
+- `actions.rerun`: Sicherheitsabstand von einer Stunde vor der 30-Tage-Grenze (`_RERUN_WINDOW`), damit Uhrabweichung oder ein genau 30 Tage alter Lauf den POST nicht doch absetzen und einen 403 mit host-weitem policy HOLD ausloesen / one-hour safety margin before the 30-day re-run limit (Folgepunkt zu #21, T-20261127-325831929).
+
+### Behoben / Fixed
+
 - `actions.rerun`: Ein Lauf außerhalb des 30-Tage-Rerun-Fensters von GitHub wird lokal abgelehnt, ohne den POST zu senden. Der sonst folgende HTTP 403 setzte einen persistenten host-weiten `policy_hold` und blockierte alle koordinierten Schreibaktionen / a run older than 30 days is refused locally without sending the POST; its 403 used to set a persistent host-wide policy HOLD. Jeder andere 403 bleibt unverändert fail-closed (Ticket T-20261127-325831929).
 
 ## [0.2.2] - 2026-11-22
