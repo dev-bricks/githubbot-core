@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import os
+from datetime import datetime, timedelta, timezone
 import subprocess
 import sys
 import tempfile
@@ -534,6 +535,16 @@ def exec_rerun(transport, params: dict, config: dict):
         return None, "run comes from a fork; fork runs are never re-run or approved by the bot"
     if run.get("status") != "completed":
         return None, f"run is {run.get('status')!r}, not completed"
+    # GitHub re-runs only up to 30 days after the initial run (docs.github.com, "Re-run
+    # workflows and jobs"). Sending the POST anyway earns a 403, which the transport must
+    # treat as a host-wide policy HOLD, so refuse locally and never send it. A missing or
+    # unreadable timestamp changes nothing: the request goes out as before.
+    try:
+        started = datetime.fromisoformat(str(run.get("created_at")).replace("Z", "+00:00"))
+        if datetime.now(timezone.utc) - started > timedelta(days=30):
+            return None, "run is outside the 30-day re-run window; not re-run"
+    except ValueError:
+        pass
     _, error = transport.request("POST", f"repos/{repo}/actions/runs/{run_id}/rerun", None)
     return (None, error) if error else ({"readback": {"rerun": run_id}}, None)
 

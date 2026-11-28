@@ -368,6 +368,30 @@ def test_rerun_refuses_fork_runs_other_heads_and_running_runs():
     assert transport.writes == [("POST", f"repos/{REPO}/actions/runs/5/rerun", None)]
 
 
+def test_rerun_outside_30_day_window_is_refused_without_a_request():
+    # GitHub only allows a re-run up to 30 days after the initial run; the POST
+    # would answer 403, which the transport treats as a host-wide policy HOLD.
+    from datetime import datetime, timedelta, timezone
+
+    def run(age_days):
+        stamp = (datetime.now(timezone.utc) - timedelta(days=age_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {
+            "head_sha": SHA,
+            "status": "completed",
+            "head_repository": {"full_name": REPO},
+            "created_at": stamp,
+        }
+
+    action = Action("actions.rerun", {"repo": REPO, "run_id": 5, "sha": SHA})
+    transport = Transport({f"repos/{REPO}/actions/runs/5": run(46)})
+    receipt = actions.apply([action], transport, config())["receipts"][0]
+    assert receipt["status"] == "failed" and "30-day" in receipt["detail"]
+    assert transport.writes == []
+    transport = Transport({f"repos/{REPO}/actions/runs/5": run(29)})
+    assert actions.apply([action], transport, config())["receipts"][0]["status"] == "applied"
+    assert transport.writes == [("POST", f"repos/{REPO}/actions/runs/5/rerun", None)]
+
+
 def test_dispatch_needs_an_active_workflow():
     action = Action("actions.dispatch", {"repo": REPO, "workflow": "ci.yml", "ref": "bot/fix"})
     transport = Transport({f"repos/{REPO}/actions/workflows/ci.yml": {"state": "disabled_manually"}})
