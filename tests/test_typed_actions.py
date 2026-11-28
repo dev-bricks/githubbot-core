@@ -392,6 +392,24 @@ def test_rerun_outside_30_day_window_is_refused_without_a_request():
     assert transport.writes == [("POST", f"repos/{REPO}/actions/runs/5/rerun", None)]
 
 
+def test_rerun_keeps_a_safety_margin_before_the_30_day_limit():
+    # Host clock drift or an exactly-30-day-old run must not let the POST out: GitHub would
+    # answer 403 and the transport would set a host-wide policy HOLD. Limit = 30 d - 1 h.
+    from datetime import datetime, timedelta, timezone
+
+    def run(age):
+        stamp = (datetime.now(timezone.utc) - age).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"head_sha": SHA, "status": "completed", "head_repository": {"full_name": REPO}, "created_at": stamp}
+
+    inside = timedelta(days=30) - timedelta(minutes=70)
+    margin = timedelta(days=30) - timedelta(minutes=50)
+    for n, (age, posted) in enumerate(((inside, True), (margin, False), (timedelta(days=30), False)), 11):
+        action = Action("actions.rerun", {"repo": REPO, "run_id": n, "sha": SHA})
+        transport = Transport({f"repos/{REPO}/actions/runs/{n}": run(age)})
+        status = actions.apply([action], transport, config())["receipts"][0]["status"]
+        assert (status, bool(transport.writes)) == (("applied" if posted else "failed"), posted), age
+
+
 def test_dispatch_needs_an_active_workflow():
     action = Action("actions.dispatch", {"repo": REPO, "workflow": "ci.yml", "ref": "bot/fix"})
     transport = Transport({f"repos/{REPO}/actions/workflows/ci.yml": {"state": "disabled_manually"}})
