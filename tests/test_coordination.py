@@ -737,7 +737,7 @@ with Coordinator(root).lock('github-com-rate-state'):
     assert Coordinator(root).load("github-com-rate")["not_before"] > time.time()
 
 
-def test_timeout_and_restart_keep_request_marker_without_retry(tmp_path):
+def test_timeout_settles_read_marker_into_cooldown_and_restart_sends_nothing(tmp_path):
     root = tmp_path / "timeout-marker"
     calls = []
 
@@ -1154,4 +1154,116 @@ def test_unknown_merge_write_is_resolved_only_by_target_readback(tmp_path, verdi
     else:
         # Negative control: no definitive readback -> the action stays in HOLD.
         assert second["status"] == "failed" and "unknown write HOLD" in second["detail"]
+        assert c.load(key)["status"] == "unknown"
+
+
+def _failing_write_cases():
+    """(id, action, transport factory, config) per journal-bound kind; every write fails without a trace."""
+    import datetime
+
+    import test_pr_close_action as close
+    import test_pr_review_action as review
+    import test_typed_actions as typed
+    from githubbot_core.actions import Action
+
+    class Failing(typed.Transport):
+        def request(self, method, endpoint, body=None):
+            self.writes.append((method, endpoint, body))
+            return None, "HTTP 500"
+
+    def review_transport():
+        t = review.Transport()
+        t.write_error = "HTTP 500"
+        t.request = lambda m, e, b: (t.writes.append((m, e, b)), (None, "HTTP 500"))[1]  # no review is left behind
+        return t
+
+    def close_transport():
+        t = close.Transport()
+        t.write_error = "HTTP 500"
+        return t
+
+    def gets(**more):
+        return {**typed.base_gets(), **more}
+
+    run = {"head_sha": typed.SHA, "status": "completed", "head_repository": {"full_name": typed.REPO}}
+    run["created_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cfg = typed.config(enabled=[*typed.ALL, "issue.add_labels"])
+    repo = typed.REPO
+    return [
+        ("issue.comment", Action("issue.comment", {"repo": repo, "number": 1, "body": "synthetic"}),
+         lambda: Failing(gets()), cfg),
+        ("issue.add_labels", Action("issue.add_labels", {"repo": repo, "number": 1, "labels": ["bug"]}),
+         lambda: Failing(gets()), cfg),
+        ("actions.dispatch", Action("actions.dispatch", {"repo": repo, "workflow": "ci.yml", "ref": "bot/fix"}),
+         lambda: Failing(gets(**{f"repos/{repo}/actions/workflows/ci.yml": {"state": "active"}})), cfg),
+        ("actions.rerun", Action("actions.rerun", {"repo": repo, "run_id": 5, "sha": typed.SHA}),
+         lambda: Failing(gets(**{f"repos/{repo}/actions/runs/5": run})), cfg),
+        ("pr.create", Action("pr.create", {"repo": repo, "branch": "bot/fix", "title": "fix: x", "body": "Problem, tests"}),
+         lambda: Failing(gets()), cfg),
+        ("pr.review", review.action(), review_transport, review.config()),
+        ("pr.close", close.action(), close_transport, close.config()),
+    ]
+
+
+@pytest.mark.parametrize("case", range(7))
+def test_unknown_write_journal_keeps_blocking_after_cooldown_for_every_bound_kind(tmp_path, case):
+    # Pattern of review probe P2b: after the cooldown the journal alone must still stop a fresh write.
+    # (Fake transports set no cooldown, so everything that blocks here is the journal.)
+    from githubbot_core.actions import apply
+
+    name, action, make, cfg = _failing_write_cases()[case]
+    c = Coordinator(tmp_path / name)
+    key = c.action_key(action.action_id)
+
+    first = make()
+    first.coordinator = c
+    r = apply([action], first, cfg)["receipts"][0]
+    assert r["status"] == "failed" and len(first.writes) == 1, (name, r)
+    assert c.load(key)["status"] == "unknown"
+
+    for _ in range(2):  # a fresh process, repeatedly: read-only reconciliation never repeats the write
+        second = make()
+        second.coordinator = Coordinator(c.root, clock=lambda: 2 * 10**9)
+        r = apply([action], second, cfg)["receipts"][0]
+        assert r["status"] == "failed" and "unknown write HOLD" in r["detail"], (name, r)
+        assert second.writes == [] and c.load(key)["status"] == "unknown"
+
+
+def test_unknown_push_journal_keeps_blocking_after_cooldown(tmp_path, monkeypatch):
+    import test_typed_actions as typed
+    from githubbot_core import typed_actions
+    from githubbot_core.actions import apply
+
+    typed._mock_push_token(monkeypatch)
+    pushes = []
+
+    def git(cmd, **kw):
+        if "push" in cmd:
+            pushes.append(cmd)
+        return typed._fake_git_output(
+            cmd,
+            origin=f"https://github.com/{typed.REPO}.git",
+            pushurl=f"https://github.com/{typed.REPO}.git",
+            fail_push="push" in cmd,
+        )
+
+    monkeypatch.setattr(typed_actions, "_git", git)
+    c = Coordinator(tmp_path / "push")
+    action = typed._push_action()
+    key = c.action_key(action.action_id)
+    t = typed._push_transport()
+    t.coordinator = c
+    assert apply([action], t, typed.config())["receipts"][0]["status"] == "failed" and len(pushes) == 1
+    assert c.load(key)["status"] == "unknown"
+    # The failed push left a journal-bound marker. The next transport holder (a read here) settles it
+    # into the cooldown; once that has passed, only the journal still blocks the push.
+    now = [2 * 10**9]
+    reader = GhCliTransport(runner=lambda *a, **kw: reply(), coordinator=Coordinator(c.root, clock=lambda: now[0]))
+    assert reader.get("user")[1] and not (c.root / "github-com-request.json").exists()
+    for step in (61, 10**6):
+        now[0] = 2 * 10**9 + step
+        t = typed._push_transport()
+        t.coordinator = Coordinator(c.root, clock=lambda: now[0])
+        r = apply([action], t, typed.config())["receipts"][0]
+        assert r["status"] == "failed" and "unknown write HOLD" in r["detail"] and len(pushes) == 1
         assert c.load(key)["status"] == "unknown"
