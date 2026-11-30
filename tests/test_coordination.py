@@ -1190,16 +1190,36 @@ def _failing_write_cases():
     cfg = typed.config(enabled=[*typed.ALL, "issue.add_labels"])
     repo = typed.REPO
     return [
-        ("issue.comment", Action("issue.comment", {"repo": repo, "number": 1, "body": "synthetic"}),
-         lambda: Failing(gets()), cfg),
-        ("issue.add_labels", Action("issue.add_labels", {"repo": repo, "number": 1, "labels": ["bug"]}),
-         lambda: Failing(gets()), cfg),
-        ("actions.dispatch", Action("actions.dispatch", {"repo": repo, "workflow": "ci.yml", "ref": "bot/fix"}),
-         lambda: Failing(gets(**{f"repos/{repo}/actions/workflows/ci.yml": {"state": "active"}})), cfg),
-        ("actions.rerun", Action("actions.rerun", {"repo": repo, "run_id": 5, "sha": typed.SHA}),
-         lambda: Failing(gets(**{f"repos/{repo}/actions/runs/5": run})), cfg),
-        ("pr.create", Action("pr.create", {"repo": repo, "branch": "bot/fix", "title": "fix: x", "body": "Problem, tests"}),
-         lambda: Failing(gets()), cfg),
+        (
+            "issue.comment",
+            Action("issue.comment", {"repo": repo, "number": 1, "body": "synthetic"}),
+            lambda: Failing(gets()),
+            cfg,
+        ),
+        (
+            "issue.add_labels",
+            Action("issue.add_labels", {"repo": repo, "number": 1, "labels": ["bug"]}),
+            lambda: Failing(gets()),
+            cfg,
+        ),
+        (
+            "actions.dispatch",
+            Action("actions.dispatch", {"repo": repo, "workflow": "ci.yml", "ref": "bot/fix"}),
+            lambda: Failing(gets(**{f"repos/{repo}/actions/workflows/ci.yml": {"state": "active"}})),
+            cfg,
+        ),
+        (
+            "actions.rerun",
+            Action("actions.rerun", {"repo": repo, "run_id": 5, "sha": typed.SHA}),
+            lambda: Failing(gets(**{f"repos/{repo}/actions/runs/5": run})),
+            cfg,
+        ),
+        (
+            "pr.create",
+            Action("pr.create", {"repo": repo, "branch": "bot/fix", "title": "fix: x", "body": "Problem, tests"}),
+            lambda: Failing(gets()),
+            cfg,
+        ),
         ("pr.review", review.action(), review_transport, review.config()),
         ("pr.close", close.action(), close_transport, close.config()),
     ]
