@@ -6,6 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), [Semantic Vers
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
+### Geändert / Changed
+
+- Transport-Koordination, Marker-Schema: Die Marker-Datei `github-com-request.json` trägt zwei neue optionale Felder, `read` (ein unbestätigter Lesezugriff, wird nach 60 s Abkühlung selbst aufgelöst) und `action` (Schlüssel des Aktionsjournals, an das ein Schreibzugriff vor dem Effekt gebunden wurde). **Ältere Versionen werten Marker mit diesen Feldern als ungültig und gehen fail-closed in HOLD; deshalb alle Runtimes, die dasselbe Koordinationsverzeichnis nutzen, eines Hosts gemeinsam auf 0.3.0 umstellen.** Marker ohne `read`/`action` (auch Altmarker) bleiben operator HOLD und lösen sich nicht selbst auf / the request marker gains two optional fields, `read` and `action`; older versions treat such a marker as invalid and fail closed into HOLD, so upgrade every runtime sharing one coordination directory on a host together; markers without them stay operator HOLD (T-20261130-823189295).
+
+### Tests
+
+- Das Aktionsjournal blockiert nach Ablauf der Abkühlung weiter für alle journalgebundenen Kinds (`issue.comment`, `issue.add_labels`, `actions.dispatch`, `actions.rerun`, `pr.create`, `pr.review`, `pr.close`, `git.push_branch`), nicht nur für `pr.merge`; `test_timeout_and_restart_keep_request_marker_without_retry` heißt jetzt `test_timeout_settles_read_marker_into_cooldown_and_restart_sends_nothing` / the action journal keeps blocking after the cooldown for every journal-bound kind, not only `pr.merge`; one test renamed to match its behaviour (#24 follow-up).
+
 ### Behoben / Fixed
 
 - Transport-Koordination: Ein unbestätigter Lesezugriff (GET) hinterlässt keinen dauerhaften host-weiten Unsicherheitsmarker mehr, sondern eine 60-Sekunden-Abkühlung; ebenso ein an das Aktionsjournal gebundener Schreibzugriff, dessen Wirkungsunsicherheit im Journal bleibt, bis der Ziel-Readback sie auflöst (Merge: eingetreten oder ausgeblieben). Ungebundene Schreibzugriffe und Marker älterer Versionen bleiben im HOLD. Ein Transportfehler beim Identitätsabruf (`pr.merge`, `pr.review`, `pr.close`, `git.push_branch`) wird nicht mehr als falsche Identität gemeldet. Der Merge-Readback nutzt bei fehlendem `merge_commit_sha` (REST 2026-03-10) die GraphQL-Leseabfrage / an unconfirmed GET now settles into a 60 s cooldown instead of a permanent host-wide uncertainty HOLD, as does a journal-bound write whose effect uncertainty stays in the action journal until the target readback resolves it; identity transport failures get their own error text (T-20261130-841353723).
