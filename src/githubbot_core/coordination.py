@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import time
@@ -13,6 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 MUTATION_INTERVAL = 1.0
+_SETTLE_SECONDS = 60  # same conservative minimum as an unreadable rate reply
+_BASE_MARKER = {"schema", "id", "status"}
 
 
 class Hold(RuntimeError):
@@ -142,8 +145,12 @@ class Coordinator:
 
     def _pending_request_locked(self):
         marker = self.load("github-com-request")
+        extra = set(marker) - _BASE_MARKER
         if marker and (
-            set(marker) != {"schema", "id", "status"}
+            not _BASE_MARKER <= set(marker)
+            or extra not in (set(), {"read"}, {"action"})
+            or ("read" in marker and marker["read"] is not True)
+            or ("action" in marker and not _is_action_key(marker["action"]))
             or marker.get("schema") != "githubbot-core.request/v1"
             or marker.get("status") != "inflight"
             or not isinstance(marker.get("id"), str)
@@ -153,8 +160,27 @@ class Coordinator:
             raise Hold("request uncertainty marker invalid; operator inspection required")
         return marker
 
+    def _settleable_locked(self, marker):
+        # A read cannot have an effect; a journal-bound write's effect uncertainty
+        # is held by its action journal. Either way only the rate state is unknown.
+        # A legacy/unbound write marker never qualifies.
+        return marker.get("read") is True or ("action" in marker and bool(self.load(marker["action"])))
+
+    def _settle_locked(self, marker):
+        """Caller holds transport -> rate-state: the marked request has ended."""
+        self._rate_hold_locked(seconds=_SETTLE_SECONDS)
+        self._remove_request_locked(marker["id"])
+        logging.getLogger(__name__).warning(
+            "request uncertainty settled into %ss cooldown (%s)",
+            _SETTLE_SECONDS,
+            "read" if marker.get("read") else "write held by action journal",
+        )
+
     def _check_rate_locked(self, mutation=False):
-        if self._pending_request_locked():
+        marker = self._pending_request_locked()
+        if marker and self._settleable_locked(marker):
+            raise Hold("request in flight or awaiting automatic settlement; nothing sent")
+        if marker:
             raise Hold("request uncertainty HOLD; operator inspection required")
         state = self._rate_state_locked()
         now = self.clock()
@@ -193,9 +219,15 @@ class Coordinator:
     def begin_request(self, mutation=False):
         """Caller holds transport lock; durable marker must precede any request."""
         with self.lock("github-com-rate-state"):
+            stale = self._pending_request_locked()
+            if stale and self._settleable_locked(stale):
+                # We hold the transport lock, so its request is over (or its process died).
+                self._settle_locked(stale)
             self._check_rate_locked(mutation)
             request_id = uuid.uuid4().hex
             marker = {"schema": "githubbot-core.request/v1", "id": request_id, "status": "inflight"}
+            if not mutation:
+                marker["read"] = True
             self.save("github-com-request", marker)
             if self._pending_request_locked() != marker:
                 raise Hold("request marker persistence unconfirmed; nothing sent")
@@ -212,6 +244,35 @@ class Coordinator:
                 os.fsync(directory)
             finally:
                 os.close(directory)
+
+    def bind_request(self, request_id, action_key):
+        """Caller holds transport lock, before the effect, after the action journal is durable."""
+        with self.lock("github-com-rate-state"):
+            marker = self._pending_request_locked()
+            if not marker or marker["id"] != request_id or set(marker) != _BASE_MARKER:
+                raise Hold("request marker changed; nothing sent")
+            if not _is_action_key(action_key) or not self.load(action_key):
+                raise Hold("action journal missing; nothing sent")
+            bound = {**marker, "action": action_key}
+            self.save("github-com-request", bound)
+            if self._pending_request_locked() != bound:
+                raise Hold("request marker binding unconfirmed; nothing sent")
+
+    def settle_request(self, request_id):
+        """Caller holds transport lock; the request ended unconfirmed.
+
+        A read or a journal-bound write becomes a bounded cooldown; an unbound
+        write keeps its uncertainty HOLD. Failed persistence keeps the marker.
+        """
+        with self.lock("github-com-rate-state"):
+            marker = self._pending_request_locked()
+            if marker and marker["id"] == request_id and self._settleable_locked(marker):
+                self._settle_locked(marker)
+
+    def discard(self, name):
+        path = self.root / (name + ".json")
+        _regular(path)
+        path.unlink(missing_ok=True)
 
     def finish_request(self, request_id):
         """Caller holds transport lock; only after complete safe response handling."""
@@ -238,3 +299,12 @@ class Coordinator:
     @staticmethod
     def action_key(action_id):
         return "action-" + hashlib.sha256(action_id.encode("ascii")).hexdigest()
+
+
+def _is_action_key(value):
+    return (
+        isinstance(value, str)
+        and value.startswith("action-")
+        and len(value) == 71
+        and all(c in "0123456789abcdef" for c in value[7:])
+    )

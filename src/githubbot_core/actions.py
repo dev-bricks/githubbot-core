@@ -218,18 +218,18 @@ def _confirmed_unknown(action, transport, config):
             return {"review_id": matched[0]["id"], "head": p["sha"], "account": account, "state": matched[0]["state"]}
     if action.kind == "pr.merge":
         pull, error = typed_actions._pull(transport, p["repo"], p["number"])
-        sha = pull.get("merge_commit_sha")
-        if (
-            not error
-            and pull.get("merged") is True
-            and type(pull.get("number")) is int
-            and pull["number"] == int(p["number"])
-            and isinstance(pull.get("head"), dict)
-            and pull["head"].get("sha") == p["sha"]
-            and typed_actions.SHA.fullmatch(str(sha or ""))
-        ):
-            return {"merged": True, "merge_commit_sha": sha, "head": p["sha"]}
+        if error or type(pull.get("number")) is not int or pull["number"] != int(p["number"]):
+            return None
+        if pull.get("merged") is False:
+            return ABSENT  # the merge is the only effect; read only after the settle cooldown
+        if pull.get("merged") is True and isinstance(pull.get("head"), dict) and pull["head"].get("sha") == p["sha"]:
+            sha = typed_actions.merged_commit_sha(transport, pull, pull.get("node_id"), p["sha"])
+            if sha:
+                return {"merged": True, "merge_commit_sha": sha, "head": p["sha"]}
     return None
+
+
+ABSENT = "absent"
 
 
 def _coordinated_action(action, transport, config, digest):
@@ -259,6 +259,13 @@ def _coordinated_action(action, transport, config, digest):
             if prior.get("plan") != digest:
                 raise Hold("unknown action belongs to another plan or authority")
             readback = _confirmed_unknown(action, transport, config)
+            if readback == ABSENT:
+                coordinator.discard(key)
+                return {
+                    "status": "failed",
+                    "detail": "unknown write confirmed absent by readback; journal cleared; "
+                    "nothing repeated, apply the plan again",
+                }
             if readback is None:
                 return {
                     "status": "failed",
@@ -273,11 +280,14 @@ def _coordinated_action(action, transport, config, digest):
         intent = {"schema": "githubbot-core.intent/v1", "id": action.action_id, "plan": digest, "status": "inflight"}
         started = False
 
-        def before_effect():
+        def before_effect(request_id=None):
             nonlocal started
             if not started:
                 coordinator.save(key, intent)
                 started = True
+            if request_id is not None:
+                # The journal now carries this write's effect uncertainty.
+                coordinator.bind_request(request_id, key)
 
         class JournalTransport:
             def __getattr__(self, name):
@@ -290,8 +300,8 @@ def _coordinated_action(action, transport, config, digest):
                 before_effect()
                 return transport.request(method, endpoint, body)
 
-            def before_git_effect(self):
-                before_effect()
+            def before_git_effect(self, request_id=None):
+                before_effect(request_id)
 
         try:
             data, error = EXECUTORS[action.kind](JournalTransport(), action.params, config)

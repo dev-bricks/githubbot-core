@@ -838,3 +838,40 @@ def test_cli_act_previews_then_applies_with_expected_plan(tmp_path, capsys):
     assert preview["actions"][0]["permitted"] and transport.writes == []
     assert cli.main([*argv, "--apply", "--expect-plan", preview["plan_sha256"]], transport=transport) == 0
     assert json.loads(capsys.readouterr().out)["data"]["receipts"][0]["status"] == "applied"
+
+
+class IdentityUnreadable(TokenTransport):
+    """The identity read fails in transport; it must never look like a foreign account."""
+
+    def get(self, endpoint):
+        return (None, "Timeout; outcome unconfirmed") if endpoint == "user" else super().get(endpoint)
+
+    def get_for_token(self, token, endpoint):
+        return (None, "GitHub request failed") if endpoint == "user" else super().get_for_token(token, endpoint)
+
+
+@pytest.mark.parametrize("executor", [typed_actions.exec_merge, typed_actions.exec_review])
+def test_identity_transport_failure_is_not_reported_as_foreign_identity(executor):
+    t = IdentityUnreadable(base_gets())
+    params = {"repo": REPO, "number": 7, "sha": SHA, "event": "APPROVE", "body": "synthetic"}
+    data, error = executor(t, params, config())
+    assert data is None and t.writes == []
+    assert "unreadable" in error and "Timeout; outcome unconfirmed" in error
+    assert "is not the configured" not in error
+
+
+def test_push_identity_transport_failure_is_not_a_credential_mismatch(monkeypatch):
+    _mock_push_token(monkeypatch)
+    calls = []
+    monkeypatch.setattr(typed_actions, "_git", lambda cmd, **kwargs: calls.append(cmd))
+    t = IdentityUnreadable({f"repos/{REPO}": {"default_branch": "main"}})
+    data, error = typed_actions.exec_push_branch(t, _push_action().params, config())
+    assert data is None and calls == []
+    assert "unreadable" in error and "does not match" not in error
+
+
+def test_foreign_identity_is_still_reported_as_foreign():
+    gets = base_gets()
+    gets["user"] = {"login": "someone-else"}
+    data, error = typed_actions.exec_merge(Transport(gets), merge_action().params, config())
+    assert data is None and "is not the configured merge account" in error

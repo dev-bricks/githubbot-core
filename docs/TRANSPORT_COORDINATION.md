@@ -52,7 +52,10 @@ Before **every supported request**, including GET and typed Git push/readback,
 Core persists and reads back one shared request-inflight marker while holding
 transport -> rate-state locks. If the marker cannot be durably written, nothing
 is sent. The marker contains a random request ID and fixed schema/status only,
-never a token, URL or body. It has no automatic expiry.
+never a token, URL or body. It has no automatic expiry. A read marker also
+carries `read: true`. A write sent by `actions.apply` binds its marker to the
+hashed action-journal key (`action`) after the journal is durable and before the
+effect; a write marker without that binding is called unbound below.
 
 Only successful transport replies, explicitly recognized definitive client
 rejections, or successfully persisted rate/policy HOLD permit marker removal.
@@ -62,14 +65,32 @@ The explicit definitive client rejection set is 400/401/404/405/409/410/412/
 413/414/415/422; 403/429 use the separately persisted HOLD paths. A definitive
 transport rejection does not itself clear the action-level unknown journal or
 authorize repeating a write. A timeout, process death, malformed transport
-response, failed HOLD persistence or failed marker cleanup leaves uncertainty
-HOLD across process restarts. A fresh process must not send even a GET merely
-because the original OS lock has become available. Ordinary action preflight and
-Git use the same marker check. This takes precedence over automatic action
+response, failed HOLD persistence or failed marker cleanup leaves the
+marker in place. For an unbound write marker, including every marker written by
+an older Core, this stays uncertainty HOLD across process restarts: a fresh
+process must not send even a GET merely because the original OS lock has become
+available. Ordinary action preflight and Git use the same marker check. This takes precedence over automatic action
 readback; application-level readback remains possible only when transport state
 is confirmed. Parsed application/body errors still use the action journal.
 
-Recovery is explicit and offline: after operator inspection, trusted embedding
+### Automatic settlement (T-20261130-841353723)
+
+A read cannot have had an effect. A journal-bound write's effect uncertainty is
+already held, durably and per action, by its unknown-write journal (next
+section), which blocks repeating that action. For both, the only remaining
+unknown is the shared GitHub.com rate/abuse state. Such a marker is therefore
+settled into a persisted cooldown of 60 seconds, the same conservative minimum
+used for unreadable rate metadata, and removed only after the cooldown was
+written and read back. Settlement happens under transport -> rate-state locks,
+either directly after the unconfirmed reply by the sending process, or by the
+next holder of the transport lock (the original holder has ended or died; OS
+locks are released by the kernel). Failed persistence keeps the marker. Each
+settlement is logged as a warning. Existing rate/policy HOLDs are untouched and
+no request is retried. Known limit: if the unconfirmed reply was a 403 whose
+policy HOLD could not be persisted, the next request after the cooldown receives
+that 403 again and persists the policy HOLD then.
+
+Recovery of an unbound write marker remains explicit and offline: after operator inspection, trusted embedding
 may call `Coordinator.settle_request_as_policy_hold(exact_request_id)`. Under
 transport -> rate-state locks this persists and verifies policy HOLD before
 consuming that exact marker. It performs no network request and does **not**
@@ -96,8 +117,12 @@ source of truth for unknown effects.
 A subsequent call with the exact authority-bound plan can only reconcile by
 reads. Reviews require one exact account/head/event/body match plus the unchanged
 open PR head. Merges require the exact original head, merged state and a valid
-merge commit SHA. This confirms desired state, not attribution of the effect to
-this process. All other effects (comments, labels, dispatch, ready, close, PR
+merge commit SHA (from REST or, since REST 2026-03-10 omits it, from the fixed
+GraphQL merge readback). This confirms desired state, not attribution of the
+effect to this process. A merge readback showing `merged: false` confirms the
+effect absent, because a pull request can be merged only once and the read runs
+only after the settlement cooldown: the journal entry is cleared and nothing is
+repeated in that call. A new explicit apply re-runs every preflight gate. All other effects (comments, labels, dispatch, ready, close, PR
 creation, raw API and Git pushes) remain HOLD when unknown. No generic reset or
 blind retry is offered: unsupported recovery needs a separately reviewed,
 action-specific readback. A changed plan/scope/actor cannot reuse an unknown
@@ -125,7 +150,11 @@ einem Host mit gemeinsamem lokalem Zustand. Sie bietet keine Mehrhostgarantie.
 Dateisperren werden niemals zur Wiederherstellung gelöscht. Bei unbestätigtem
 Schreibausgang oder fehlgeschlagener HOLD-Speicherung gilt dauerhaft HOLD; ein Neustart ist keine Freigabe. Nur die
 beschriebenen eindeutigen Review-/Merge-Leseprüfungen können den Zustand als
-bestätigt kennzeichnen. Für andere Aktionen bleibt eine gesonderte geprüfte
+bestätigt kennzeichnen. Ein unbestätigter Lesezugriff und ein an das
+Aktionsjournal gebundener Schreibzugriff werden automatisch in eine 60-Sekunden-
+Abkühlung überführt; die Wirkungsunsicherheit des Schreibzugriffs bleibt im
+Journal, bis der Ziel-Readback sie als eingetreten oder (beim Merge) als
+ausgeblieben belegt. Für andere Aktionen bleibt eine gesonderte geprüfte
 Wiederaufnahme erforderlich. Rate-HOLD erlaubt keinen Kontowechsel zur Umgehung.
 Mehrhostbetrieb, privater Wrapper-Anschluss und Runtime-Rollout bleiben getrennte
 Aufgaben. Diese Sourceänderung installiert oder veröffentlicht nichts.

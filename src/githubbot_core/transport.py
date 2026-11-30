@@ -93,11 +93,16 @@ class GhCliTransport:
             with self.coordinator.lock("github-com-transport"):
                 request_id = self.coordinator.begin_request(mutation)
                 if mutation and before_effect is not None:
-                    before_effect()
+                    before_effect(request_id)
                 request_attempted = True
                 response = self._invoke_once(args, stdin, env=env, generic_errors=generic_errors)
                 if response.state_confirmed:
                     self.coordinator.finish_request(request_id)
+                else:
+                    try:
+                        self.coordinator.settle_request(request_id)
+                    except (Hold, OSError):
+                        pass  # marker stays; the next transport holder settles or HOLDs
                 return response
         except (Hold, OSError):
             message = (
