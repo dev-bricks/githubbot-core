@@ -214,12 +214,46 @@ MERGE_READBACK_QUERY = (
 )
 
 
+def _identity_denial(user, error, account: str, role: str) -> Optional[str]:
+    """A transport failure is not a foreign identity: report which of the two it is."""
+    if error:
+        return f"identity of the configured {role} account {account!r} unreadable ({error}); nothing written"
+    if not isinstance(user, dict) or user.get("login") != account:
+        return f"identity is not the configured {role} account {account!r}"
+    return None
+
+
+def merged_commit_sha(transport, after: dict, node_id, sha: str) -> Optional[str]:
+    """Merge commit of a readback already showing ``merged``; None when unconfirmed.
+
+    REST 2026-03-10 removed merge_commit_sha from pull request objects. Read the
+    actual merged commit; never retry the merge or trust acceptance alone.
+    """
+    commit_sha = after.get("merge_commit_sha")
+    if not commit_sha:
+        if not node_id:
+            return None
+        data, error = transport.request(
+            "POST", "graphql", {"query": MERGE_READBACK_QUERY, "variables": {"id": node_id}}
+        )
+        if error or not isinstance(data, dict) or data.get("errors"):
+            return None
+        payload = data.get("data")
+        node = payload.get("node") if isinstance(payload, dict) else None
+        if not isinstance(node, dict) or node.get("state") != "MERGED" or node.get("headRefOid") != sha:
+            return None
+        commit = node.get("mergeCommit")
+        commit_sha = commit.get("oid") if isinstance(commit, dict) else None
+    return commit_sha if SHA.fullmatch(str(commit_sha or "")) else None
+
+
 def exec_merge(transport, params: dict, config: dict):
     account = str((config.get("multi_bot") or {}).get("merge_account") or "")
     if account:
         user, error = transport.get("user")
-        if error or (user or {}).get("login") != account:
-            return None, f"identity is not the configured merge account {account!r}"
+        denial = _identity_denial(user, error, account, "merge")
+        if denial:
+            return None, denial
     pull, error = _reviewed_pull(transport, params, draft=False)
     if error:
         return None, error
@@ -238,24 +272,8 @@ def exec_merge(transport, params: dict, config: dict):
     after, error = _pull(transport, repo, number)
     if error or after.get("merged") is not True:
         return None, "merge not confirmed by readback"
-    commit_sha = after.get("merge_commit_sha")
+    commit_sha = merged_commit_sha(transport, after, pull.get("node_id"), params["sha"])
     if not commit_sha:
-        # REST 2026-03-10 removed merge_commit_sha from pull request objects.
-        # Read the actual merged commit; never retry the merge or trust acceptance alone.
-        if not pull.get("node_id"):
-            return None, "merge not confirmed by readback"
-        data, error = transport.request(
-            "POST", "graphql", {"query": MERGE_READBACK_QUERY, "variables": {"id": pull["node_id"]}}
-        )
-        if error or not isinstance(data, dict) or data.get("errors"):
-            return None, "merge not confirmed by readback"
-        payload = data.get("data")
-        node = payload.get("node") if isinstance(payload, dict) else None
-        if not isinstance(node, dict) or node.get("state") != "MERGED" or node.get("headRefOid") != params["sha"]:
-            return None, "merge not confirmed by readback"
-        commit = node.get("mergeCommit")
-        commit_sha = commit.get("oid") if isinstance(commit, dict) else None
-    if not SHA.fullmatch(str(commit_sha or "")):
         return None, "merge not confirmed by readback"
     return {"readback": {"merged": True, "merge_commit_sha": commit_sha}}, None
 
@@ -343,8 +361,9 @@ def exec_review(transport, params: dict, config: dict):
     if not account:
         return None, "pr.review requires the configured multi_bot.merge_account"
     user, error = transport.get("user")
-    if error or not isinstance(user, dict) or user.get("login") != account:
-        return None, f"identity is not the configured review account {account!r}"
+    denial = _identity_denial(user, error, account, "review")
+    if denial:
+        return None, denial
     repo, number, sha = params["repo"], int(params["number"]), params["sha"]
     endpoint = f"repos/{repo}/pulls/{number}"
 
@@ -440,8 +459,9 @@ def exec_close(transport, params: dict, config: dict):
 
     def current_target():
         user, error = transport.get("user")
-        if error or not isinstance(user, dict) or user.get("login") != account:
-            return None, "identity is not the configured close account"
+        denial = _identity_denial(user, error, account, "close")
+        if denial:
+            return None, denial
         branch, error = _default_branch(transport, repo)
         if error or not isinstance(branch, str):
             return None, error or "default branch unreadable"
@@ -803,7 +823,9 @@ def exec_push_branch(transport, params: dict, config: dict):
         user, error = get_for_token(token, "user")
     except Exception:
         return None, "configured bot identity unreadable"
-    if error or not isinstance(user, dict) or user.get("login") != account:
+    if error:
+        return None, f"configured bot identity unreadable ({error}); nothing pushed"
+    if not isinstance(user, dict) or user.get("login") != account:
         return None, "credential identity does not match the configured bot account"
     try:
         repository, error = get_for_token(token, f"repos/{repo}")
@@ -844,7 +866,7 @@ def exec_push_branch(transport, params: dict, config: dict):
                 # No '+' refspec and no --force: a non-fast-forward is rejected by git itself.
                 marker = getattr(transport, "before_git_effect", None)
                 if marker is not None:
-                    marker()
+                    marker(request_id)
                 _, error = _run_git(path, "push", "origin", f"{sha}:{ref}", env=env, repo=repo)
                 if error:
                     return None, f"{error}; push outcome is unknown; read the target before retrying"

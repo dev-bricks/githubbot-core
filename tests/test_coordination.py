@@ -732,7 +732,9 @@ with Coordinator(root).lock('github-com-rate-state'):
         for child in contender:
             finish(child)
     assert fresh_request_is_blocked(root)["requests"] == 0
-    assert (root / "github-com-request.json").exists()
+    # A read marker never outlives the next transport holder; the cooldown still stops requests.
+    assert not (root / "github-com-request.json").exists()
+    assert Coordinator(root).load("github-com-rate")["not_before"] > time.time()
 
 
 def test_timeout_and_restart_keep_request_marker_without_retry(tmp_path):
@@ -746,6 +748,45 @@ def test_timeout_and_restart_keep_request_marker_without_retry(tmp_path):
     result = GhCliTransport(runner=run, coordinator=Coordinator(root)).get("user")
     assert result[1] and len(calls) == 1
     assert fresh_request_is_blocked(root)["requests"] == 0
+
+
+def test_unconfirmed_read_settles_into_cooldown_instead_of_operator_hold(tmp_path):
+    # A GET cannot have an effect; only the rate state is unknown -> bounded cooldown.
+    now = [1000]
+    c = Coordinator(tmp_path / "read", clock=lambda: now[0])
+    calls = []
+
+    def run(*args, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired("synthetic-gh", 1)
+        return reply()
+
+    t = GhCliTransport(runner=run, coordinator=c)
+    assert "outcome unconfirmed" in t.get("user")[1]
+    assert not (c.root / "github-com-request.json").exists()
+    assert c.load("github-com-rate")["not_before"] == 1060
+    now[0] = 1059
+    assert t.get("user")[1] == "GitHub coordination HOLD; no request sent" and len(calls) == 1
+    now[0] = 1060
+    assert t.get("user") == ({"ok": True}, None) and len(calls) == 2
+
+
+def test_legacy_or_unbound_write_marker_still_needs_operator(tmp_path):
+    # Negative control: a marker that may belong to an unjournaled write is never auto-settled.
+    c = Coordinator(tmp_path / "legacy", clock=lambda: 10**9)
+    c.prepare()
+    marker = {"schema": "githubbot-core.request/v1", "id": "a" * 32, "status": "inflight"}
+    c.save("github-com-request", marker)
+    calls = []
+    t = GhCliTransport(runner=lambda *a, **kw: calls.append(1), coordinator=c)
+    assert t.get("user")[1] == "GitHub coordination HOLD; no request sent" and not calls
+    assert c.load("github-com-request") == marker
+    (c.root / "github-com-request.json").unlink()
+    with c.lock("github-com-transport"):
+        request_id = c.begin_request(mutation=True)
+    assert t.get("user")[1] == "GitHub coordination HOLD; no request sent" and not calls
+    assert c.load("github-com-request")["id"] == request_id
 
 
 def test_marker_must_be_durable_before_request(tmp_path):
@@ -802,6 +843,14 @@ def test_transport_process_death_leaves_uncertainty_for_next_process(tmp_path):
     assert (root / "github-com-request.json").exists()
     assert [json.loads(x)[0] for x in (root / "trace").read_text().splitlines()] == ["start"]
     assert fresh_request_is_blocked(root)["requests"] == 0
+    # The next holder of the transport lock settled the dead reader's marker into a cooldown.
+    assert not (root / "github-com-request.json").exists()
+    import time
+
+    later = Coordinator(root, clock=lambda: time.time() + 61)
+    calls = []
+    assert GhCliTransport(runner=lambda *a, **kw: calls.append(1) or reply(), coordinator=later).get("user")[1] is None
+    assert len(calls) == 1
 
 
 def test_successful_response_with_failed_marker_cleanup_remains_blocked(tmp_path):
@@ -956,7 +1005,9 @@ def test_redirect_action_retains_unknown_journal_and_blocks_fresh_action(tmp_pat
     result = apply([action], transport, config)
     assert result["receipts"][0]["status"] == "failed"
     assert c.load(c.action_key(action.action_id))["status"] == "unknown"
-    assert (root / "github-com-request.json").exists()
+    # Effect uncertainty now lives in the action journal; the host-wide marker became a cooldown.
+    assert not (root / "github-com-request.json").exists()
+    assert c.load("github-com-rate")["not_before"] > __import__("time").time()
     assert len([cmd for cmd in calls if "--method" in cmd]) == 1
     assert fresh_request_is_blocked(root)["requests"] == 0
     result = json.loads(finish(spawn(root, "action")))
@@ -984,7 +1035,7 @@ def test_rate_metadata_never_confirms_ambiguous_status(tmp_path, status):
 
 
 @pytest.mark.parametrize("method_name", ["get", "get_paginated", "get_text", "get_for_token", "request_get"])
-def test_headerless_successful_get_keeps_marker_and_rejects_result(tmp_path, monkeypatch, method_name):
+def test_headerless_successful_get_settles_marker_and_rejects_result(tmp_path, monkeypatch, method_name):
     root = tmp_path / method_name
     calls = []
 
@@ -1011,7 +1062,7 @@ def test_headerless_successful_get_keeps_marker_and_rejects_result(tmp_path, mon
         data, error = transport.request("GET", "user")
         assert data is None and error and "outcome unconfirmed" in error
     assert len(calls) == 1
-    assert (root / "github-com-request.json").exists()
+    assert not (root / "github-com-request.json").exists()
     assert fresh_request_is_blocked(root)["requests"] == 0
 
 
@@ -1031,3 +1082,76 @@ def test_nonzero_cli_403_without_headers_still_persists_hold_for_real_subprocess
     assert not (root / "github-com-request.json").exists()
     assert transport.get("user")[1] == "GitHub coordination HOLD; no request sent"
     assert len(calls) == 1
+
+
+def merge_world(state):
+    """Routing gh runner for one merge PR; REST omits merge_commit_sha like API 2026-03-10."""
+    from test_typed_actions import REPO, SHA, OTHER
+
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if "--method" in cmd:
+            if cmd[cmd.index("--method") + 1] == "PUT":
+                if state["put"] == "timeout":
+                    raise subprocess.TimeoutExpired("synthetic-gh", 1)
+                state["pull"] = {**state["pull"], "merged": True, "state": "closed"}
+                return reply(body='{"merged": true}')
+            node = {"state": "MERGED", "headRefOid": SHA, "mergeCommit": {"oid": OTHER}}
+            return reply(body=json.dumps({"data": {"node": node}}))
+        endpoint = cmd[-1]
+        if endpoint == f"repos/{REPO}/pulls/7":
+            return reply(500) if state["pull"] is None else reply(body=json.dumps(state["pull"]))
+        bodies = {"user": {"login": "example-bot"}, f"repos/{REPO}": {"full_name": REPO, "default_branch": "main"}}
+        return reply(body=json.dumps(bodies[endpoint] if endpoint in bodies else []))
+
+    return calls, run
+
+
+@pytest.mark.parametrize("verdict", ["merged", "absent", "unreadable"])
+def test_unknown_merge_write_is_resolved_only_by_target_readback(tmp_path, verdict):
+    from test_typed_actions import config, merge_action, pull
+    from githubbot_core.actions import apply
+
+    now = [1000]
+    c = Coordinator(tmp_path / "write", clock=lambda: now[0])
+    state = {"put": "timeout", "pull": {**pull(), "number": 7}}
+    calls, run = merge_world(state)
+    t = GhCliTransport(runner=run, coordinator=c)
+    a = merge_action()
+    key = c.action_key(a.action_id)
+
+    def puts():
+        return [cmd for cmd in calls if "PUT" in cmd]
+
+    first = apply([a], t, config())["receipts"][0]
+    assert first["status"] == "failed" and len(puts()) == 1
+    assert c.load(key)["status"] == "unknown"
+    assert not (c.root / "github-com-request.json").exists()
+    assert c.load("github-com-rate")["not_before"] == 1060
+    sent = len(calls)
+    now[0] = 1059
+    assert apply([a], t, config())["receipts"][0]["status"] in {"denied", "failed"}
+    assert len(calls) == sent  # cooldown: nothing sent, not even a readback
+
+    now[0] = 1060
+    if verdict == "merged":
+        state["pull"] = {**state["pull"], "merged": True, "state": "closed"}
+    if verdict == "unreadable":
+        state["pull"] = None
+    second = apply([a], t, config())["receipts"][0]
+    assert len(puts()) == 1  # never repeated by reconciliation
+    if verdict == "merged":
+        assert second["status"] == "skipped_confirmed"
+        assert c.load(key)["status"] == "applied"
+    elif verdict == "absent":
+        assert second["status"] == "failed" and "confirmed absent" in second["detail"]
+        assert c.load(key) == {}
+        state["put"] = "ok"
+        assert apply([a], t, config())["receipts"][0]["status"] == "applied"
+        assert len(puts()) == 2  # only the next explicit apply writes again
+    else:
+        # Negative control: no definitive readback -> the action stays in HOLD.
+        assert second["status"] == "failed" and "unknown write HOLD" in second["detail"]
+        assert c.load(key)["status"] == "unknown"
