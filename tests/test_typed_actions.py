@@ -368,6 +368,32 @@ def test_rerun_refuses_fork_runs_other_heads_and_running_runs():
     assert transport.writes == [("POST", f"repos/{REPO}/actions/runs/5/rerun", None)]
 
 
+def test_rerun_failed_only_uses_the_failed_jobs_endpoint():
+    run = {"head_sha": SHA, "status": "completed", "conclusion": "failure", "head_repository": {"full_name": REPO}}
+    action = Action("actions.rerun", {"repo": REPO, "run_id": 5, "sha": SHA, "failed_only": True})
+    run_path = f"repos/{REPO}/actions/runs/5"
+    transport = Transport({run_path: run})
+
+    assert actions.apply([action], transport, config())["receipts"][0]["status"] == "applied"
+    assert transport.writes == [("POST", f"{run_path}/rerun-failed-jobs", None)]
+
+    for run_id, overrides in enumerate(({"conclusion": "success"}, {"head_sha": OTHER}, {"status": "queued"}), 6):
+        blocked_action = Action("actions.rerun", {**action.params, "run_id": run_id})
+        transport = Transport({f"repos/{REPO}/actions/runs/{run_id}": {**run, **overrides}})
+        assert actions.apply([blocked_action], transport, config())["receipts"][0]["status"] == "failed"
+        assert transport.writes == []
+
+
+def test_rerun_failed_only_requires_a_boolean():
+    action = Action("actions.rerun", {"repo": REPO, "run_id": 5, "sha": SHA, "failed_only": "false"})
+    transport = Transport({})
+    receipt = actions.apply([action], transport, config())["receipts"][0]
+
+    assert receipt["status"] == "denied"
+    assert "failed_only must be a boolean" in receipt["detail"]
+    assert transport.writes == []
+
+
 def test_rerun_outside_30_day_window_is_refused_without_a_request():
     # GitHub only allows a re-run up to 30 days after the initial run; the POST
     # would answer 403, which the transport treats as a host-wide policy HOLD.

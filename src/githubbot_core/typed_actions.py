@@ -160,8 +160,11 @@ def param_denial(kind: str, params: dict, config: dict) -> Optional[str]:
             return "workflow must be a workflow file name or id"
         if not BRANCH.fullmatch(str(params.get("ref", ""))) or ".." in str(params.get("ref")):
             return "ref must be a branch name"
-    if kind == "actions.rerun" and not str(params.get("run_id", "")).isdecimal():
-        return "run_id must be numeric"
+    if kind == "actions.rerun":
+        if not str(params.get("run_id", "")).isdecimal():
+            return "run_id must be numeric"
+        if not isinstance(params.get("failed_only", False), bool):
+            return "failed_only must be a boolean"
     if kind in ("pr.create", "git.push_branch"):
         branch = str(params.get("branch", ""))
         if not BRANCH.fullmatch(branch) or ".." in branch or branch.endswith((".lock", "/")):
@@ -569,7 +572,11 @@ def exec_rerun(transport, params: dict, config: dict):
             return None, "run is outside the 30-day re-run window; not re-run"
     except ValueError:
         pass
-    _, error = transport.request("POST", f"repos/{repo}/actions/runs/{run_id}/rerun", None)
+    failed_only = params.get("failed_only", False)
+    if failed_only and run.get("conclusion") != "failure":
+        return None, "failed_only requires a completed run with conclusion failure"
+    endpoint = "rerun-failed-jobs" if failed_only else "rerun"
+    _, error = transport.request("POST", f"repos/{repo}/actions/runs/{run_id}/{endpoint}", None)
     return (None, error) if error else ({"readback": {"rerun": run_id}}, None)
 
 
