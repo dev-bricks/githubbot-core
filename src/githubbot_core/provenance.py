@@ -111,11 +111,7 @@ class ProvenanceContext:
         if not actor:
             actor = f"githubbot@{host}"
         model = (src.get("ELLMOS_AGENT_MODEL") or src.get("GITHUBBOT_AGENT_MODEL") or "unknown-model").strip()
-        session = (
-            src.get("ELLMOS_AGENT_SESSION")
-            or src.get("GITHUBBOT_AGENT_SESSION")
-            or "unknown-session"
-        ).strip()
+        session = (src.get("ELLMOS_AGENT_SESSION") or src.get("GITHUBBOT_AGENT_SESSION") or "unknown-session").strip()
         ticket = (
             src.get("ELLMOS_AGENT_TASK")
             or src.get("ELLMOS_AGENT_TICKET")
