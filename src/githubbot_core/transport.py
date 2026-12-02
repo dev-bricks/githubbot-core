@@ -268,11 +268,29 @@ class GhCliTransport:
         i = 0
         while i < len(args):
             arg = args[i]
-            if arg in ("--hostname", "--input"):
-                i += 2
+            if arg == "--hostname" or arg.startswith("--hostname="):
+                if arg == "--hostname":
+                    if i + 1 >= len(args):
+                        raise ValueError("unsupported API hostname")
+                    hostname = args[i + 1]
+                    i += 2
+                else:
+                    hostname = arg.split("=", 1)[1]
+                    i += 1
+                if hostname.casefold() not in {"github.com", "api.github.com"}:
+                    raise ValueError("unsupported API hostname")
                 continue
-            if arg.startswith(("--hostname=", "--input=")):
-                i += 1
+            if arg == "--input" or arg.startswith("--input="):
+                if arg == "--input":
+                    if i + 1 >= len(args):
+                        raise ValueError("unsupported --input target")
+                    target = args[i + 1]
+                    i += 2
+                else:
+                    target = arg.split("=", 1)[1]
+                    i += 1
+                if target != "-" or stdin is None:
+                    raise ValueError("unsupported --input target")
                 continue
             if arg in ("--method", "-X"):
                 if i + 1 >= len(args):

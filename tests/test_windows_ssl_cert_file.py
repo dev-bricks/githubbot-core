@@ -317,3 +317,73 @@ def test_git_base_environment_and_auth_config_honor_windows_ssl_cert_file(tmp_pa
     monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
     env_missing = typed_actions._git_base_environment()
     assert "GIT_SSL_CAINFO" not in env_missing
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--hostname", "enterprise.internal", "user"],
+        ["--hostname=enterprise.internal", "user"],
+        ["--hostname"],
+    ],
+)
+def test_https_fallback_rejects_unsupported_hostname_without_sending_token(tmp_path, monkeypatch, args):
+    pem = tmp_path / "proxy_ca.pem"
+    pem.write_text("dummy", encoding="utf-8")
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setenv("SSL_CERT_FILE", str(pem))
+    monkeypatch.setenv("GH_TOKEN", "synthetic-secret-token")
+
+    opened = []
+
+    def fail_build_opener(*_handlers):
+        opened.append(True)
+        raise AssertionError("opener must not be called for unsupported hostname")
+
+    monkeypatch.setattr(urllib.request, "build_opener", fail_build_opener)
+
+    transport = GhCliTransport(
+        runner=lambda *a, **kw: _x509_gh_failure(),
+        coordinator=Coordinator(tmp_path / "badhost"),
+    )
+    res = transport._invoke_https_fallback(args)
+    assert res.returncode == 1
+    assert not opened
+    with pytest.raises(ValueError, match="unsupported API hostname"):
+        GhCliTransport._parse_api_args(args, None)
+
+
+@pytest.mark.parametrize(
+    ("args", "stdin"),
+    [
+        (["--input", "secret.json", "user"], "{}"),
+        (["--input=secret.json", "user"], "{}"),
+        (["--input", "-", "user"], None),
+        (["--input=-", "user"], None),
+        (["--input"], "{}"),
+    ],
+)
+def test_https_fallback_rejects_unsupported_input_target(tmp_path, monkeypatch, args, stdin):
+    pem = tmp_path / "proxy_ca.pem"
+    pem.write_text("dummy", encoding="utf-8")
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setenv("SSL_CERT_FILE", str(pem))
+    monkeypatch.setenv("GH_TOKEN", "synthetic-secret-token")
+
+    opened = []
+
+    def fail_build_opener(*_handlers):
+        opened.append(True)
+        raise AssertionError("opener must not be called for unsupported --input target")
+
+    monkeypatch.setattr(urllib.request, "build_opener", fail_build_opener)
+
+    transport = GhCliTransport(
+        runner=lambda *a, **kw: _x509_gh_failure(),
+        coordinator=Coordinator(tmp_path / "badinput"),
+    )
+    res = transport._invoke_https_fallback(args, stdin=stdin)
+    assert res.returncode == 1
+    assert not opened
+    with pytest.raises(ValueError, match="unsupported --input target"):
+        GhCliTransport._parse_api_args(args, stdin)
