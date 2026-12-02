@@ -23,6 +23,7 @@ from urllib.parse import quote, urlsplit
 
 from . import stop_gate
 from .credentials import CredentialUnavailable, EnvTokenProvider, resolve_token
+from .transport import windows_ca_bundle
 
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -617,6 +618,8 @@ def _git_auth_config(repo: str) -> tuple[str, ...]:
         "-c",
         "http.cookieFile=",
     ]
+    if windows_ca_bundle() is not None:
+        args.extend(("-c", "http.sslBackend=openssl"))
     for scope in scopes:
         for setting in (
             f"credential.{scope}.helper=",
@@ -661,6 +664,9 @@ def _git_base_environment() -> dict[str, str]:
             env.pop(name, None)
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
+    ca_bundle = windows_ca_bundle(os.environ)
+    if ca_bundle is not None:
+        env["GIT_SSL_CAINFO"] = ca_bundle
     return env
 
 
