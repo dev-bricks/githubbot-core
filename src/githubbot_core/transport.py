@@ -14,23 +14,56 @@ from __future__ import annotations
 import json
 import logging
 import os
-import subprocess
 import re
-from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit
+import ssl
+import subprocess
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
-from types import MappingProxyType
-from typing import Mapping
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
+from typing import Any, Callable, Mapping, Optional, Protocol
+from urllib.parse import urlsplit
 
 from .coordination import Coordinator, Hold
-from typing import Any, Callable, Optional, Protocol
+from .credentials import EnvTokenProvider, GhCliTokenProvider, redact, resolve_token
 
 logger = logging.getLogger(__name__)
 
 API_VERSION = "2026-03-10"
+GITHUB_API_BASE = "https://api.github.com"
+_X509_UNKNOWN_AUTHORITY = "x509: certificate signed by unknown authority"
 # Explicit, definitive client rejection classes. In particular, HTTP 408,
 # nonstandard errors and all 5xx replies do not prove the request's outcome.
 _DEFINITE_CLIENT_REJECTIONS = frozenset({400, 401, 404, 405, 409, 410, 412, 413, 414, 415, 422})
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def windows_ca_bundle(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Return an existing PEM CA bundle path from SSL_CERT_FILE/REQUESTS_CA_BUNDLE on Windows."""
+    if not _is_windows():
+        return None
+    source = os.environ if env is None else env
+    for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+        raw = (source.get(key) or "").strip()
+        if raw and Path(raw).is_file():
+            return raw
+    return None
+
+
+def _is_windows_x509_error(returncode: int, stderr: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    return bool(
+        returncode and windows_ca_bundle(env) is not None and _X509_UNKNOWN_AUTHORITY in (stderr or "").casefold()
+    )
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class Transport(Protocol):
@@ -144,6 +177,8 @@ class GhCliTransport:
             return response("", "GitHub request failed" if generic_errors else "Timeout; outcome unconfirmed")
         except Exception:
             return response("", "GitHub request failed")
+        if _is_windows_x509_error(result.returncode, getattr(result, "stderr", None) or "", env):
+            result = self._invoke_https_fallback(args, stdin=stdin, env=env)
         stdout = result.stdout or ""
         status = None
         if stdout.startswith("HTTP/"):
@@ -216,6 +251,136 @@ class GhCliTransport:
             )
             return response("", "GitHub request failed" if generic_errors else detail, confirmed_rejection)
         return response(stdout, None, True)
+
+    def _resolve_https_token(self, env: Optional[Mapping[str, str]]) -> Optional[str]:
+        if env is not None:
+            token = (env.get("GH_TOKEN") or "").strip()
+            return token or None
+        try:
+            token, _ = resolve_token([EnvTokenProvider(), GhCliTokenProvider(gh=self.gh, runner=self._runner)])
+        except Exception:
+            return None
+        return token
+
+    @staticmethod
+    def _parse_api_args(args: list[str], stdin: Optional[str]) -> tuple[str, str, dict[str, str]]:
+        method = "POST" if stdin is not None else "GET"
+        headers: dict[str, str] = {}
+        endpoints: list[str] = []
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--hostname" or arg.startswith("--hostname="):
+                if arg == "--hostname":
+                    if i + 1 >= len(args):
+                        raise ValueError("unsupported API hostname")
+                    hostname = args[i + 1]
+                    i += 2
+                else:
+                    hostname = arg.split("=", 1)[1]
+                    i += 1
+                if hostname.casefold() not in {"github.com", "api.github.com"}:
+                    raise ValueError("unsupported API hostname")
+                continue
+            if arg == "--input" or arg.startswith("--input="):
+                if arg == "--input":
+                    if i + 1 >= len(args):
+                        raise ValueError("unsupported --input target")
+                    target = args[i + 1]
+                    i += 2
+                else:
+                    target = arg.split("=", 1)[1]
+                    i += 1
+                if target != "-" or stdin is None:
+                    raise ValueError("unsupported --input target")
+                continue
+            if arg in ("--method", "-X"):
+                if i + 1 >= len(args):
+                    raise ValueError("missing method value")
+                method = args[i + 1].upper()
+                i += 2
+                continue
+            if arg.startswith("--method="):
+                method = arg.split("=", 1)[1].upper()
+                i += 1
+                continue
+            if arg in ("-H", "--header"):
+                if i + 1 >= len(args):
+                    raise ValueError("missing header value")
+                key, sep, val = args[i + 1].partition(":")
+                if sep:
+                    headers[key.strip()] = val.strip()
+                i += 2
+                continue
+            if arg.startswith("-"):
+                raise ValueError(f"unsupported api flag for HTTPS fallback: {arg}")
+            endpoints.append(arg)
+            i += 1
+        if len(endpoints) != 1:
+            raise ValueError("expected exactly one API endpoint")
+        endpoint = endpoints[0]
+        base = urlsplit(GITHUB_API_BASE)
+        if "://" in endpoint:
+            parsed = urlsplit(endpoint)
+            if parsed.scheme != base.scheme or parsed.netloc != base.netloc or parsed.fragment:
+                raise ValueError("unsupported API URL")
+            url = endpoint
+        else:
+            url = f"{GITHUB_API_BASE.rstrip('/')}/{endpoint.lstrip('/')}"
+        return method, url, headers
+
+    def _invoke_https_fallback(
+        self, args: list[str], stdin: Optional[str] = None, *, env: Optional[Mapping[str, str]] = None
+    ):
+        ca_bundle = windows_ca_bundle(env)
+        token = self._resolve_https_token(env)
+        if not ca_bundle or not token:
+            return SimpleNamespace(returncode=1, stdout="", stderr="GitHub credential unavailable")
+        try:
+            method, url, extra_headers = self._parse_api_args(args, stdin)
+            context = ssl.create_default_context(cafile=ca_bundle)
+            opener = urllib.request.build_opener(
+                _NoRedirectHandler(),
+                urllib.request.ProxyHandler(),
+                urllib.request.HTTPSHandler(context=context),
+            )
+            req_headers = {
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": API_VERSION,
+                "User-Agent": "githubbot-core",
+                **extra_headers,
+                "Authorization": f"Bearer {token}",
+            }
+            data = None
+            if stdin is not None:
+                data = stdin.encode("utf-8")
+                req_headers.setdefault("Content-Type", "application/json")
+            req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+            try:
+                with opener.open(req, timeout=self.timeout) as resp:
+                    status = resp.status
+                    reason = resp.reason or ""
+                    header_items = list(resp.headers.items())
+                    body = resp.read().decode("utf-8", errors="replace")
+                rc = 0
+            except urllib.error.HTTPError as exc:
+                try:
+                    status = exc.code
+                    reason = exc.reason or ""
+                    header_items = list(exc.headers.items()) if exc.headers else []
+                    body = exc.read().decode("utf-8", errors="replace")
+                finally:
+                    exc.close()
+                rc = 1
+        except Exception as exc:
+            return SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr=redact(f"GitHub HTTPS fallback failed ({type(exc).__name__})", token),
+            )
+        header_block = "".join(f"{k}: {v}\r\n" for k, v in header_items)
+        formatted = f"HTTP/1.1 {status} {reason}".rstrip() + f"\r\n{header_block}\r\n{body}"
+        return SimpleNamespace(returncode=rc, stdout=formatted, stderr="")
 
     def get_for_token(self, token: str, endpoint: str) -> tuple[Any, Optional[str]]:
         """Read GitHub.com with exactly this token; never use ambient auth fallback."""
