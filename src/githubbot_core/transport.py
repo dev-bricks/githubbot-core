@@ -39,9 +39,13 @@ _X509_UNKNOWN_AUTHORITY = "x509: certificate signed by unknown authority"
 _DEFINITE_CLIENT_REJECTIONS = frozenset({400, 401, 404, 405, 409, 410, 412, 413, 414, 415, 422})
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def windows_ca_bundle(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """Return an existing PEM CA bundle path from SSL_CERT_FILE/REQUESTS_CA_BUNDLE on Windows."""
-    if os.name != "nt":
+    if not _is_windows():
         return None
     source = os.environ if env is None else env
     for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):

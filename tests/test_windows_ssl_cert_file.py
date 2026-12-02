@@ -6,7 +6,6 @@ import email.message
 import http.server
 import io
 import json
-import os
 import ssl
 import threading
 import urllib.error
@@ -15,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from githubbot_core import transport as transport_mod
 from githubbot_core import typed_actions
 from githubbot_core.coordination import Coordinator
 from githubbot_core.transport import GhCliTransport
@@ -53,7 +53,7 @@ def test_gh_cli_transport_falls_back_to_verified_https_on_windows_x509(tmp_path,
     pem = tmp_path / "proxy_ca.pem"
     pem.write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", encoding="utf-8")
 
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(transport_mod, "_is_windows", lambda: True)
     monkeypatch.setenv("SSL_CERT_FILE", str(pem))
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:65185")
     monkeypatch.setenv("GH_TOKEN", "synthetic-bot-token")
@@ -103,7 +103,7 @@ def test_gh_cli_transport_falls_back_to_verified_https_on_windows_x509(tmp_path,
 def test_gh_cli_transport_https_fallback_handles_graphql_and_pagination(tmp_path, monkeypatch):
     pem = tmp_path / "proxy_ca.pem"
     pem.write_text("dummy", encoding="utf-8")
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(transport_mod, "_is_windows", lambda: True)
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(pem))
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.setenv("GH_TOKEN", "synthetic-bot-token")
@@ -143,7 +143,7 @@ def test_gh_cli_transport_https_fallback_handles_graphql_and_pagination(tmp_path
 def test_gh_cli_transport_https_fallback_preserves_rate_hold_and_redacts_token(tmp_path, monkeypatch):
     pem = tmp_path / "proxy_ca.pem"
     pem.write_text("dummy", encoding="utf-8")
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(transport_mod, "_is_windows", lambda: True)
     monkeypatch.setenv("SSL_CERT_FILE", str(pem))
     token = "synthetic-secret-token-xyz"
 
@@ -182,7 +182,7 @@ def test_gh_cli_transport_https_fallback_preserves_rate_hold_and_redacts_token(t
 def test_gh_cli_transport_https_fallback_fails_closed_on_tls_error_without_token_leak(tmp_path, monkeypatch):
     pem = tmp_path / "proxy_ca.pem"
     pem.write_text("dummy", encoding="utf-8")
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(transport_mod, "_is_windows", lambda: True)
     monkeypatch.setenv("SSL_CERT_FILE", str(pem))
     token = "synthetic-secret-tls-token"
     monkeypatch.setenv("GH_TOKEN", token)
@@ -263,14 +263,12 @@ def test_real_loopback_tls_verification_with_ssl_cert_file(tmp_path, monkeypatch
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        monkeypatch.setattr(os, "name", "nt")
+        monkeypatch.setattr(transport_mod, "_is_windows", lambda: True)
         monkeypatch.setenv("SSL_CERT_FILE", str(ca_pem))
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         monkeypatch.delenv("HTTPS_PROXY", raising=False)
         monkeypatch.delenv("https_proxy", raising=False)
         monkeypatch.setenv("GH_TOKEN", "synthetic-loopback-token")
-
-        from githubbot_core import transport as transport_mod
 
         monkeypatch.setattr(transport_mod, "GITHUB_API_BASE", f"https://127.0.0.1:{port}")
         t = GhCliTransport(runner=lambda *a, **kw: _x509_gh_failure(), coordinator=Coordinator(tmp_path / "loop"))
@@ -303,7 +301,7 @@ def test_real_loopback_tls_verification_with_ssl_cert_file(tmp_path, monkeypatch
 def test_git_base_environment_and_auth_config_honor_windows_ssl_cert_file(tmp_path, monkeypatch):
     pem = tmp_path / "proxy_ca.pem"
     pem.write_text("dummy", encoding="utf-8")
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(transport_mod, "_is_windows", lambda: True)
     monkeypatch.setenv("SSL_CERT_FILE", str(pem))
     monkeypatch.setenv("GIT_SSL_NO_VERIFY", "1")
     env = typed_actions._git_base_environment()
@@ -330,7 +328,7 @@ def test_git_base_environment_and_auth_config_honor_windows_ssl_cert_file(tmp_pa
 def test_https_fallback_rejects_unsupported_hostname_without_sending_token(tmp_path, monkeypatch, args):
     pem = tmp_path / "proxy_ca.pem"
     pem.write_text("dummy", encoding="utf-8")
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(transport_mod, "_is_windows", lambda: True)
     monkeypatch.setenv("SSL_CERT_FILE", str(pem))
     monkeypatch.setenv("GH_TOKEN", "synthetic-secret-token")
 
@@ -366,7 +364,7 @@ def test_https_fallback_rejects_unsupported_hostname_without_sending_token(tmp_p
 def test_https_fallback_rejects_unsupported_input_target(tmp_path, monkeypatch, args, stdin):
     pem = tmp_path / "proxy_ca.pem"
     pem.write_text("dummy", encoding="utf-8")
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(transport_mod, "_is_windows", lambda: True)
     monkeypatch.setenv("SSL_CERT_FILE", str(pem))
     monkeypatch.setenv("GH_TOKEN", "synthetic-secret-token")
 
