@@ -53,9 +53,7 @@ def windows_ca_bundle(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
 
 def _is_windows_x509_error(returncode: int, stderr: str, env: Optional[Mapping[str, str]] = None) -> bool:
     return bool(
-        returncode
-        and windows_ca_bundle(env) is not None
-        and _X509_UNKNOWN_AUTHORITY in (stderr or "").casefold()
+        returncode and windows_ca_bundle(env) is not None and _X509_UNKNOWN_AUTHORITY in (stderr or "").casefold()
     )
 
 
