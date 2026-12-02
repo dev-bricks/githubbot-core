@@ -414,7 +414,10 @@ def exec_review(transport, params: dict, config: dict):
     _, error = current_pull()
     if error:
         return None, error
-    body = {"commit_id": sha, "event": params["event"], "body": params["body"]}
+    review_body, prov_err = _prepare_provenance_body(params["body"], "comment", params, config)
+    if prov_err:
+        return None, prov_err
+    body = {"commit_id": sha, "event": params["event"], "body": review_body}
     created, error = transport.request("POST", f"{endpoint}/reviews", body)
     if error:
         return None, f"review write unconfirmed: {error}; read existing reviews before any retry"
@@ -429,7 +432,7 @@ def exec_review(transport, params: dict, config: dict):
         or after.get("id") != review_id
         or after.get("commit_id") != sha
         or after.get("state") != REVIEW_STATES[params["event"]]
-        or after.get("body") != params["body"]
+        or after.get("body") != review_body
         or not isinstance(after.get("user"), dict)
         or after["user"].get("login") != account
     ):
@@ -574,6 +577,34 @@ def exec_rerun(transport, params: dict, config: dict):
     return (None, error) if error else ({"readback": {"rerun": run_id}}, None)
 
 
+def _prepare_provenance_body(
+    raw_body: str,
+    kind: str,
+    params: dict,
+    config: dict,
+) -> tuple[str, Optional[str]]:
+    """Inject or validate ``ellmos.github-provenance.v1`` on outgoing PR/review bodies."""
+    from . import provenance
+
+    ctx, enforce = provenance.resolve_context_from_action(params, config)
+    body_text = str(raw_body)
+    if kind == "pr":
+        if ctx is not None:
+            body_text = provenance.inject_pr_provenance(body_text, ctx)
+        if enforce:
+            check = provenance.validate_pr_body(body_text)
+            if not check.valid:
+                return "", "provenance required for pr.create: " + "; ".join(check.errors)
+    elif kind == "comment":
+        if ctx is not None:
+            body_text = provenance.inject_comment_provenance(body_text, ctx)
+        if enforce:
+            check = provenance.validate_comment_body(body_text)
+            if not check.valid:
+                return "", "provenance required for pr.review: " + "; ".join(check.errors)
+    return body_text, None
+
+
 def exec_create_pr(transport, params: dict, config: dict):
     repo, branch = params["repo"], params["branch"]
     default, error = _default_branch(transport, repo)
@@ -581,9 +612,12 @@ def exec_create_pr(transport, params: dict, config: dict):
         return None, error
     if branch == default:
         return None, "head must not be the default branch"
+    pr_body, prov_err = _prepare_provenance_body(str(params["body"]), "pr", params, config)
+    if prov_err:
+        return None, prov_err
     body = {
         "title": str(params["title"]),
-        "body": str(params["body"]),
+        "body": pr_body,
         "head": branch,
         "base": default,
         "draft": bool(params.get("draft", False)),
