@@ -11,6 +11,7 @@ from githubbot_core.multibot import permission_contract, policy_settings
 
 REPO = "example-org/example-repo"
 SHA, MAIN, OTHER = "a" * 40, "b" * 40, "c" * 40
+HEAD_TREE, MAIN_TREE = "d" * 40, "e" * 40
 ENDPOINT = f"repos/{REPO}/pulls/7"
 
 
@@ -51,6 +52,8 @@ class Transport:
             "base": {"ref": "stacked-worker", "repo": {"full_name": REPO}},
         }
         self.proof = {"status": "ahead", "base_commit": {"sha": SHA}, "merge_base_commit": {"sha": SHA}}
+        self.files = []
+        self.trees = {HEAD_TREE: {"truncated": False, "tree": []}, MAIN_TREE: {"truncated": False, "tree": []}}
         self.pull_answers = []
         self.ref_answers = []
         self.errors = {}
@@ -70,9 +73,20 @@ class Transport:
             data = self.pull_answers.pop(0) if self.pull_answers else self.pull
         elif endpoint.startswith(f"repos/{REPO}/compare/{SHA}..."):
             data = self.proof
+        elif endpoint == f"repos/{REPO}/git/commits/{SHA}":
+            data = {"tree": {"sha": HEAD_TREE}}
+        elif endpoint == f"repos/{REPO}/git/commits/{MAIN}":
+            data = {"tree": {"sha": MAIN_TREE}}
+        elif endpoint.startswith(f"repos/{REPO}/git/trees/"):
+            data = self.trees[endpoint.split("/git/trees/")[1].split("?")[0]]
         else:
             raise AssertionError(endpoint)
         return copy.deepcopy(data), self.errors.get(endpoint)
+
+    def get_paginated(self, endpoint):
+        assert endpoint == f"{ENDPOINT}/files?per_page=100", endpoint
+        self.reads.append(endpoint)
+        return copy.deepcopy(self.files), self.errors.get(endpoint)
 
     def request(self, method, endpoint, body):
         assert (method, endpoint, body) == ("PATCH", ENDPOINT, {"state": "closed"})
@@ -238,3 +252,99 @@ def test_plan_binding_duplicate_receipt_and_direct_executor_permission(tmp_path)
     t = Transport()
     _, error = typed_actions.exec_close(t, action().params, config(enabled=False))
     assert error and not t.reads and not t.writes
+
+
+# --- second proof: content equality for squash / rewritten merges ----------------------------------------------------
+
+BLOB_A, BLOB_B, BLOB_D, BLOB_E = "1" * 40, "2" * 40, "3" * 40, "4" * 40
+
+
+def entry(path, blob, mode="100644", kind="blob"):
+    return {"path": path, "mode": mode, "type": kind, "sha": blob}
+
+
+def squash(t):
+    """A squash-merged pull request: its head is NOT in main's history (diverged), but every touched file is identical there."""
+    t.proof.update(status="diverged", merge_base_commit={"sha": OTHER})
+    t.pull["changed_files"] = 4
+    t.files = [
+        {"filename": "a.py", "status": "modified", "sha": BLOB_A},
+        {"filename": "b.py", "status": "added", "sha": BLOB_B},
+        {"filename": "c.py", "status": "removed", "sha": "9" * 40},
+        {"filename": "e.py", "status": "renamed", "sha": BLOB_E, "previous_filename": "d.py"},
+    ]
+    shared = [entry("a.py", BLOB_A), entry("b.py", BLOB_B), entry("e.py", BLOB_E), entry("untouched.txt", "7" * 40)]
+    t.trees[HEAD_TREE]["tree"] = list(shared)
+    t.trees[MAIN_TREE]["tree"] = list(shared) + [entry("later-change.txt", "8" * 40)]  # main has moved on: irrelevant files differ
+    return t
+
+
+def test_a_squash_merged_pull_closes_on_content_equality_and_the_receipt_names_the_proof():
+    t = squash(Transport())
+    receipt = apply(t)["receipts"][0]
+    assert receipt["status"] == "applied", receipt
+    assert receipt["readback"]["proof"] == "content" and receipt["readback"]["proved_files"] == 4
+    assert t.writes == [("PATCH", ENDPOINT, {"state": "closed"})]
+
+
+def test_the_commit_proof_is_tried_first_and_the_content_proof_is_not_read_when_it_holds():
+    t = Transport()
+    receipt = apply(t)["receipts"][0]
+    assert receipt["status"] == "applied" and "proof" not in receipt["readback"]
+    assert not any("/git/trees/" in r or r.endswith("/files?per_page=100") for r in t.reads)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda t: t.trees[MAIN_TREE]["tree"].__setitem__(0, entry("a.py", OTHER)),  # negative control: one file differs
+        lambda t: t.trees[MAIN_TREE]["tree"].__setitem__(0, entry("a.py", BLOB_A, mode="100755")),  # same blob, other mode
+        lambda t: t.trees[MAIN_TREE]["tree"].remove(entry("b.py", BLOB_B)),  # an added file is missing
+        lambda t: t.trees[MAIN_TREE]["tree"].append(entry("c.py", "9" * 40)),  # a removed file is still there
+        lambda t: t.trees[HEAD_TREE]["tree"].append(entry("c.py", "9" * 40)),  # ... or still in the head
+        lambda t: t.trees[MAIN_TREE]["tree"].append(entry("d.py", "5" * 40)),  # a renamed file keeps its old path
+        lambda t: t.files[3].pop("previous_filename"),
+        lambda t: t.files[0].update(sha=OTHER),  # the file list disagrees with the head tree
+        lambda t: t.trees[HEAD_TREE]["tree"].__setitem__(0, entry("a.py", BLOB_A, kind="tree")),
+        lambda t: t.trees[MAIN_TREE].update(truncated=True),
+        lambda t: t.trees[HEAD_TREE].update(truncated=None),
+        lambda t: t.trees[MAIN_TREE]["tree"].append(entry("a.py", BLOB_A)),  # duplicate path
+        lambda t: t.files.pop(),  # the file list is shorter than changed_files
+        lambda t: t.files.append({"filename": "x", "status": "added", "sha": "6" * 40}),
+        lambda t: t.pull.update(changed_files=3000),  # at the listing limit
+        lambda t: t.pull.pop("changed_files"),
+        lambda t: t.pull.update(changed_files=True),
+        lambda t: t.files[0].update(status="weird"),
+        lambda t: t.files[0].pop("filename"),
+        lambda t: t.errors.update({f"{ENDPOINT}/files?per_page=100": "page 2 failed"}),
+        lambda t: t.errors.update({f"repos/{REPO}/git/trees/{MAIN_TREE}?recursive=1": "unreadable"}),
+        lambda t: t.errors.update({f"repos/{REPO}/git/commits/{SHA}": "unreadable"}),
+    ],
+)
+def test_any_doubt_in_the_content_proof_never_closes(mutate):
+    t = squash(Transport())
+    mutate(t)
+    receipt = apply(t)["receipts"][0]
+    assert receipt["status"] == "failed", receipt
+    assert not t.writes
+
+
+def test_a_failed_compare_is_not_replaced_by_the_content_proof():
+    t = squash(Transport())
+    t.errors[f"repos/{REPO}/compare/{SHA}...{MAIN}"] = "unreadable"
+    assert apply(t)["receipts"][0]["status"] == "failed"
+    assert not t.writes and not any("/git/trees/" in r for r in t.reads)
+
+
+def test_the_default_branch_moving_after_the_content_proof_stops_before_the_patch():
+    t = squash(Transport())
+    t.ref_answers = [copy.deepcopy(t.ref), {"object": {"sha": OTHER, "type": "commit"}}]
+    assert apply(t)["receipts"][0]["status"] == "failed"
+    assert not t.writes
+
+
+def test_the_failure_message_names_both_proofs():
+    t = squash(Transport())
+    t.trees[MAIN_TREE]["tree"][0] = entry("a.py", OTHER)
+    receipt = apply(t)["receipts"][0]
+    assert "commit ancestry" in receipt["detail"] and "a.py" in receipt["detail"], receipt

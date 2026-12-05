@@ -6,6 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), [Semantic Vers
 
 ## [Unreleased]
 
+### Hinzugefügt / Added
+
+- `pr.close`: zweiter Integrationsbeweis per Inhaltsgleichheit für Squash- und Neuschreib-Merges. Scheitert der Commit-Beweis (Head im Verlauf des
+  gebundenen Default-Commits), prüft die Aktion, ob jede vom Pull Request berührte Datei am gepinnten Default-Commit exakt Blob-SHA und Modus des Heads hat
+  (gelöschte Dateien dürfen dort und im Head fehlen, umbenannte nicht mehr unter dem alten Pfad liegen). Voraussetzungen, fail-closed bei jedem Zweifel:
+  vollständige Dateiliste (Anzahl gleich `changed_files`, unter dem 3000er-Limit, paginiert gelesen), beide Bäume rekursiv und nicht abgeschnitten, keine
+  doppelten Pfade, Blob-SHA der Dateiliste gleich dem Blob im Head-Baum. Ein fehlgeschlagener Vergleichsaufruf wird nicht durch den Inhaltsbeweis ersetzt.
+  Der Beleg steht im Receipt (`proof: content`, `proved_files`). / `pr.close`: second integration proof by content equality for squash and rewritten
+  merges (see the German text); the receipt names the proof.
+
 ## [0.3.0] - 2026-11-30
 
 ### Geändert / Changed

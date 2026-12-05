@@ -447,6 +447,78 @@ def exec_review(transport, params: dict, config: dict):
     return {"readback": {"review_id": review_id, "head": sha, "state": after["state"], "account": account}}, None
 
 
+_CONTENT_FILE_STATUSES = frozenset({"added", "modified", "changed", "renamed", "copied", "removed"})
+_CONTENT_MAX_FILES = 3000  # GitHub lists at most 3000 files of a pull request: at the limit the list may be cut off
+
+
+def _commit_proof_holds(proof, sha: str, integrated: str) -> bool:
+    """First proof: the exact head is an ancestor of (or identical to) the pinned default commit."""
+    return (
+        isinstance(proof, dict)
+        and proof.get("status") in ("ahead", "identical")
+        and (proof.get("status") == "identical") == (sha == integrated)
+        and isinstance(proof.get("base_commit"), dict)
+        and proof["base_commit"].get("sha") == sha
+        and isinstance(proof.get("merge_base_commit"), dict)
+        and proof["merge_base_commit"].get("sha") == sha
+    )
+
+
+def _tree_entries(transport, repo: str, commit_sha: str) -> tuple[dict, Optional[str]]:
+    """Every path of a commit's tree as path -> (mode, type, blob sha); refuses a truncated or ambiguous tree."""
+    commit, error = transport.get(f"repos/{repo}/git/commits/{commit_sha}")
+    tree = commit.get("tree") if isinstance(commit, dict) else None
+    if error or not isinstance(tree, dict) or not SHA.fullmatch(str(tree.get("sha", ""))):
+        return {}, f"commit {commit_sha[:12]} unreadable: {error or 'no tree'}"
+    listing, error = transport.get(f"repos/{repo}/git/trees/{tree['sha']}?recursive=1")
+    if error or not isinstance(listing, dict) or listing.get("truncated") is not False or not isinstance(listing.get("tree"), list):
+        return {}, f"tree of {commit_sha[:12]} unreadable or truncated: {error or 'incomplete listing'}"
+    entries: dict = {}
+    for item in listing["tree"]:
+        path = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(path, str) or path in entries or not SHA.fullmatch(str(item.get("sha", ""))):
+            return {}, f"tree of {commit_sha[:12]} has an invalid or duplicate entry"
+        entries[path] = (item.get("mode"), item.get("type"), item["sha"])
+    return entries, None
+
+
+def _content_proof(transport, repo: str, number: int, pull: dict, sha: str, integrated: str) -> tuple[Optional[int], Optional[str]]:
+    """Second proof for squash or rewritten merges: every file the pull request touches has, at the pinned default commit,
+    exactly the blob (and mode) it has at the head; removed files are gone there. The file list must be complete.
+
+    Returns (number of proven files, None) or (None, reason). Fail-closed on every doubt."""
+    expected = pull.get("changed_files")
+    if type(expected) is not int or not 1 <= expected < _CONTENT_MAX_FILES:
+        return None, "changed file count unavailable or at the listing limit"
+    files, error = transport.get_paginated(f"repos/{repo}/pulls/{number}/files?per_page=100")
+    if error or not isinstance(files, list) or len(files) != expected:
+        return None, f"file list incomplete ({len(files) if isinstance(files, list) else 'none'} of {expected}): {error or 'count mismatch'}"
+    default_tree, error = _tree_entries(transport, repo, integrated)
+    if error:
+        return None, error
+    head_tree, error = _tree_entries(transport, repo, sha)
+    if error:
+        return None, error
+    for item in files:
+        path = item.get("filename") if isinstance(item, dict) else None
+        status = item.get("status") if isinstance(item, dict) else None
+        if not isinstance(path, str) or status not in _CONTENT_FILE_STATUSES:
+            return None, "file list entry invalid"
+        if status == "removed":
+            if path in default_tree or path in head_tree:
+                return None, f"removed file still present: {path}"
+            continue
+        head_entry = head_tree.get(path)
+        if (head_entry is None or head_entry[1] not in ("blob", "commit") or item.get("sha") != head_entry[2]
+                or default_tree.get(path) != head_entry):
+            return None, f"file differs at the default branch: {path}"
+        if status == "renamed":
+            previous = item.get("previous_filename")
+            if not isinstance(previous, str) or previous in default_tree or previous in head_tree:
+                return None, f"renamed file keeps its old path: {path}"
+    return len(files), None
+
+
 def exec_close(transport, params: dict, config: dict):
     """Close only heads proven contained in the pinned current default branch.
 
@@ -497,17 +569,17 @@ def exec_close(transport, params: dict, config: dict):
     if error:
         return None, error
     proof, error = transport.get(f"repos/{repo}/compare/{sha}...{integrated}")
-    if (
-        error
-        or not isinstance(proof, dict)
-        or proof.get("status") not in ("ahead", "identical")
-        or (proof.get("status") == "identical") != (sha == integrated)
-        or not isinstance(proof.get("base_commit"), dict)
-        or proof["base_commit"].get("sha") != sha
-        or not isinstance(proof.get("merge_base_commit"), dict)
-        or proof["merge_base_commit"].get("sha") != sha
-    ):
+    if error:
         return None, "head is not proven integrated in the pinned default branch"
+    proved_files = None
+    if not _commit_proof_holds(proof, sha, integrated):
+        # Squash and rewritten merges leave the head out of the default branch's history: try the content proof.
+        pull, pull_error = _pull(transport, repo, number)
+        proved_files, content_reason = (None, pull_error) if pull_error else _content_proof(
+            transport, repo, number, pull, sha, integrated)
+        if proved_files is None:
+            return None, "head is not proven integrated in the pinned default branch (commit ancestry; content proof: " \
+                f"{content_reason})"
     latest_branch, error = current_target()
     if error or latest_branch != branch:
         return None, error or "default branch name changed; nothing written"
@@ -529,16 +601,17 @@ def exec_close(transport, params: dict, config: dict):
         or base_repo.get("full_name") != repo
     ):
         return None, "close readback unconfirmed or head changed; do not blindly retry"
-    return {
-        "readback": {
-            "closed": True,
-            "merged": False,
-            "head": sha,
-            "integration_sha": integrated,
-            "reason": "integrated",
-            "account": account,
-        }
-    }, None
+    readback = {
+        "closed": True,
+        "merged": False,
+        "head": sha,
+        "integration_sha": integrated,
+        "reason": "integrated",
+        "account": account,
+    }
+    if proved_files is not None:
+        readback.update(proof="content", proved_files=proved_files)  # the evidence is part of the receipt
+    return {"readback": readback}, None
 
 
 def exec_dispatch(transport, params: dict, config: dict):
