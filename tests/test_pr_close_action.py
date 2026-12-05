@@ -275,7 +275,9 @@ def squash(t):
     ]
     shared = [entry("a.py", BLOB_A), entry("b.py", BLOB_B), entry("e.py", BLOB_E), entry("untouched.txt", "7" * 40)]
     t.trees[HEAD_TREE]["tree"] = list(shared)
-    t.trees[MAIN_TREE]["tree"] = list(shared) + [entry("later-change.txt", "8" * 40)]  # main has moved on: irrelevant files differ
+    t.trees[MAIN_TREE]["tree"] = list(shared) + [
+        entry("later-change.txt", "8" * 40)
+    ]  # main has moved on: irrelevant files differ
     return t
 
 
@@ -298,7 +300,9 @@ def test_the_commit_proof_is_tried_first_and_the_content_proof_is_not_read_when_
     "mutate",
     [
         lambda t: t.trees[MAIN_TREE]["tree"].__setitem__(0, entry("a.py", OTHER)),  # negative control: one file differs
-        lambda t: t.trees[MAIN_TREE]["tree"].__setitem__(0, entry("a.py", BLOB_A, mode="100755")),  # same blob, other mode
+        lambda t: t.trees[MAIN_TREE]["tree"].__setitem__(
+            0, entry("a.py", BLOB_A, mode="100755")
+        ),  # same blob, other mode
         lambda t: t.trees[MAIN_TREE]["tree"].remove(entry("b.py", BLOB_B)),  # an added file is missing
         lambda t: t.trees[MAIN_TREE]["tree"].append(entry("c.py", "9" * 40)),  # a removed file is still there
         lambda t: t.trees[HEAD_TREE]["tree"].append(entry("c.py", "9" * 40)),  # ... or still in the head

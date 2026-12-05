@@ -471,7 +471,12 @@ def _tree_entries(transport, repo: str, commit_sha: str) -> tuple[dict, Optional
     if error or not isinstance(tree, dict) or not SHA.fullmatch(str(tree.get("sha", ""))):
         return {}, f"commit {commit_sha[:12]} unreadable: {error or 'no tree'}"
     listing, error = transport.get(f"repos/{repo}/git/trees/{tree['sha']}?recursive=1")
-    if error or not isinstance(listing, dict) or listing.get("truncated") is not False or not isinstance(listing.get("tree"), list):
+    if (
+        error
+        or not isinstance(listing, dict)
+        or listing.get("truncated") is not False
+        or not isinstance(listing.get("tree"), list)
+    ):
         return {}, f"tree of {commit_sha[:12]} unreadable or truncated: {error or 'incomplete listing'}"
     entries: dict = {}
     for item in listing["tree"]:
@@ -482,7 +487,9 @@ def _tree_entries(transport, repo: str, commit_sha: str) -> tuple[dict, Optional
     return entries, None
 
 
-def _content_proof(transport, repo: str, number: int, pull: dict, sha: str, integrated: str) -> tuple[Optional[int], Optional[str]]:
+def _content_proof(
+    transport, repo: str, number: int, pull: dict, sha: str, integrated: str
+) -> tuple[Optional[int], Optional[str]]:
     """Second proof for squash or rewritten merges: every file the pull request touches has, at the pinned default commit,
     exactly the blob (and mode) it has at the head; removed files are gone there. The file list must be complete.
 
@@ -492,7 +499,10 @@ def _content_proof(transport, repo: str, number: int, pull: dict, sha: str, inte
         return None, "changed file count unavailable or at the listing limit"
     files, error = transport.get_paginated(f"repos/{repo}/pulls/{number}/files?per_page=100")
     if error or not isinstance(files, list) or len(files) != expected:
-        return None, f"file list incomplete ({len(files) if isinstance(files, list) else 'none'} of {expected}): {error or 'count mismatch'}"
+        return (
+            None,
+            f"file list incomplete ({len(files) if isinstance(files, list) else 'none'} of {expected}): {error or 'count mismatch'}",
+        )
     default_tree, error = _tree_entries(transport, repo, integrated)
     if error:
         return None, error
@@ -509,8 +519,12 @@ def _content_proof(transport, repo: str, number: int, pull: dict, sha: str, inte
                 return None, f"removed file still present: {path}"
             continue
         head_entry = head_tree.get(path)
-        if (head_entry is None or head_entry[1] not in ("blob", "commit") or item.get("sha") != head_entry[2]
-                or default_tree.get(path) != head_entry):
+        if (
+            head_entry is None
+            or head_entry[1] not in ("blob", "commit")
+            or item.get("sha") != head_entry[2]
+            or default_tree.get(path) != head_entry
+        ):
             return None, f"file differs at the default branch: {path}"
         if status == "renamed":
             previous = item.get("previous_filename")
@@ -575,11 +589,15 @@ def exec_close(transport, params: dict, config: dict):
     if not _commit_proof_holds(proof, sha, integrated):
         # Squash and rewritten merges leave the head out of the default branch's history: try the content proof.
         pull, pull_error = _pull(transport, repo, number)
-        proved_files, content_reason = (None, pull_error) if pull_error else _content_proof(
-            transport, repo, number, pull, sha, integrated)
+        proved_files, content_reason = (
+            (None, pull_error) if pull_error else _content_proof(transport, repo, number, pull, sha, integrated)
+        )
         if proved_files is None:
-            return None, "head is not proven integrated in the pinned default branch (commit ancestry; content proof: " \
-                f"{content_reason})"
+            return (
+                None,
+                "head is not proven integrated in the pinned default branch (commit ancestry; content proof: "
+                f"{content_reason})",
+            )
     latest_branch, error = current_target()
     if error or latest_branch != branch:
         return None, error or "default branch name changed; nothing written"
