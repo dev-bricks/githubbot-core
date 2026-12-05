@@ -880,6 +880,9 @@ def exec_push_branch(transport, params: dict, config: dict):
         return None, "target repository unreadable for the configured bot account"
     if error or not isinstance(repository, dict) or not isinstance(repository.get("default_branch"), str):
         return None, "target repository unreadable for the configured bot account"
+    permissions = repository.get("permissions")
+    if isinstance(permissions, dict) and permissions.get("push") is False:
+        return None, "configured bot account has no push permission for the target repository"
     default = repository["default_branch"]
     if branch == default:
         return None, "never pushes the default branch"

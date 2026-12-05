@@ -563,6 +563,27 @@ def test_push_branch_fails_closed_for_wrong_identity_or_missing_credential(monke
     assert calls == []
 
 
+def test_push_branch_stops_when_bot_has_no_push_permission(monkeypatch):
+    token, _ = _mock_push_token(monkeypatch)
+    transport = TokenTransport(
+        {f"repos/{REPO}": {"default_branch": "main", "permissions": {"push": False}}},
+        login="example-bot",
+    )
+    git_calls = []
+
+    def git(cmd, **kwargs):
+        git_calls.append(cmd)
+        return _fake_git_output(cmd, origin=f"https://github.com/{REPO}.git")
+
+    monkeypatch.setattr(typed_actions, "_git", git)
+    receipt = actions.apply([_push_action()], transport, config())["receipts"][0]
+
+    assert receipt["status"] == "failed"
+    assert receipt["detail"] == "configured bot account has no push permission for the target repository"
+    assert transport.token_reads == [(token, "user"), (token, f"repos/{REPO}")]
+    assert git_calls == []
+
+
 def test_push_branch_stops_before_network_push_for_client_certificate_policy(monkeypatch):
     _mock_push_token(monkeypatch)
     calls = []
