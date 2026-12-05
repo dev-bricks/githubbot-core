@@ -158,7 +158,7 @@ not a silent override. `permissions.enabled` must stay inside the ceiling.
 | `pr.merge` | disabled | re-reads the PR (open, exact `sha`, default base, not draft, `mergeable_state` clean, configured merge account), `PUT …/pulls/{n}/merge` with `sha`, reads `merged` back |
 | `pr.ready` | disabled | re-reads the draft at the exact `sha`, GraphQL `markPullRequestReadyForReview`, reads back |
 | `pr.review` | disabled | submits `COMMENT`, `APPROVE` or `REQUEST_CHANGES` to `POST …/pulls/{n}/reviews` with mandatory `sha`/body; requires the configured account and reads review ID, actor, commit, body and state back |
-| `pr.close` | disabled | closes a PR only after its exact head is proven contained in the pinned current default branch; requires an explicit repository allowlist, configured account and closed-state readback |
+| `pr.close` | disabled | closes a PR only after its exact head is proven contained in the pinned current default branch (commit ancestry, or for squash/rewritten merges: every touched file has exactly the head's blob and mode at the pinned default commit, complete file list, untruncated trees; the receipt names the proof); requires an explicit repository allowlist, configured account and closed-state readback |
 | `actions.dispatch` | disabled | `POST …/actions/workflows/{workflow}/dispatches` for an active workflow |
 | `actions.rerun` | disabled | Re-run a completed, non-fork run of the exact `sha`. Set `failed_only: true` to re-run failed jobs and their dependents when the run conclusion is `failure`. |
 | `pr.create` | disabled | `POST …/pulls` from a bot-prefixed branch onto the default branch |
