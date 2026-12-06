@@ -35,8 +35,8 @@ def newer(old, new):
     return SHA.startswith(old) and new == NEW
 
 
-STOP = comment("instance", "2026-01-01T10:00:00Z", f"Head `{SHA[:7]}`: **STOPP**, Tests rot.")
-STOP_NO_SHA = comment("instance", "2026-01-01T10:00:00Z", "STOPP, Tests rot.")
+STOP = comment("instance", "2026-01-01T10:00:00Z", f"STOPP: Head `{SHA[:7]}` — Tests rot.")
+STOP_NO_SHA = comment("instance", "2026-01-01T10:00:00Z", "STOPP: Tests rot.")
 
 
 def later(body, login="instance"):
@@ -72,7 +72,22 @@ PROBES = {
         [review("instance", "2026-01-01T10:00:00Z", "CHANGES_REQUESTED"), approved()],
         True,
     ),
-    "release_line_plus_stop_line": ([STOP, later("STOPP aufgehoben\nAber: nicht mergen, Retest offen.")], [], True),
+    "release_line_plus_stop_line": ([STOP, later("STOPP aufgehoben\nNICHT MERGEN: Retest offen.")], [], True),
+    "structured_release_with_reason": ([STOP, later("The earlier REQUEST_CHANGES is resolved.\nSTOPP aufgehoben: Tests are green.")], [], False),
+    "negated_release_reason_keeps_stop": ([STOP, later("STOPP aufgehoben: noch nicht erledigt")], [], True),
+    "request_changes_in_free_text": (
+        [comment("instance", "2026-01-01T10:00:00Z", "The previous REQUEST_CHANGES review is resolved.")],
+        [],
+        False,
+    ),
+    "stop_word_inside_free_text": (
+        [comment("instance", "2026-01-01T10:00:00Z", "Finding: NICHT MERGEN, the fixture is stale.")],
+        [],
+        False,
+    ),
+    "marker_line_still_holds": ([comment("instance", "2026-01-01T10:00:00Z", "STOPP: Tests rot.")], [], True),
+    "review_state_still_holds": ([], [review("instance", "2026-01-01T10:00:00Z", "CHANGES_REQUESTED")], True),
+    "release_reason_is_not_a_stop": ([STOP, later("STOPP aufgehoben: Begründung")], [], False),
     "deleted_user": ([STOP, {**later("STOPP aufgehoben"), "user": None}], [], True),
     "review_without_submitted_at": ([], [{**review("x", "", "APPROVED"), "submitted_at": None}], True),
     "body_null": ([{**later("x"), "body": None}], [], True),
@@ -160,10 +175,10 @@ class Transport:
 PROMPTBOARD_8 = [
     comment("github-actions[bot]", "2026-11-22T19:40:09Z", "Welcome! A maintainer will review it soon."),
     comment(
-        "owner-account", "2026-11-22T19:57:09Z", f"## Zweitprüfung Head `{SHA[:7]}`\n**Urteil: STOPP, nicht gemergt.**"
+        "owner-account", "2026-11-22T19:57:09Z", f"## Zweitprüfung Head `{SHA[:7]}`\nSTOPP: Urteil nicht gemergt."
     ),
 ]
-LOCK_MASTER_8 = [review("review-instance", "2026-09-22T10:00:00Z", "COMMENTED", "Befund: NICHT MERGEN, Tests rot.")]
+LOCK_MASTER_8 = [review("review-instance", "2026-09-22T10:00:00Z", "COMMENTED", "NICHT MERGEN: Tests rot.")]
 
 
 def merge(transport, cfg=None):
@@ -205,7 +220,7 @@ def test_later_release_line_by_the_same_account_lifts_the_stop():
 
 
 def test_approve_on_a_newer_head_is_proven_through_compare():
-    stop = comment("instance", "2026-01-01T10:00:00Z", f"STOPP at {SHA[:7]}")
+    stop = comment("instance", "2026-01-01T10:00:00Z", f"STOPP: at {SHA[:7]}")
     lifted = Transport([stop], reviews=[approved(commit=NEW)])
     assert stop_gate.hold_reason(lifted, REPO, 7, config()) is None
     held = Transport([stop], reviews=[approved(commit="d" * 40)])
@@ -269,7 +284,7 @@ def test_unreadable_lists_fail_closed(endpoint):
 
 
 def test_uppercase_hold_blocks_and_negated_hold_passes():
-    held = [comment("instance", "2026-01-01T10:00:00Z", "[HOLD] wait for fix")]
+    held = [comment("instance", "2026-01-01T10:00:00Z", "[HOLD]: wait for fix")]
     assert merge(Transport(held))["receipts"][0]["status"] == "failed"
     assert approve(Transport(held))["receipts"][0]["status"] == "failed"
 
