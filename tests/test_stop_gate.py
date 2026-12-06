@@ -73,7 +73,11 @@ PROBES = {
         True,
     ),
     "release_line_plus_stop_line": ([STOP, later("STOPP aufgehoben\nNICHT MERGEN: Retest offen.")], [], True),
-    "structured_release_with_reason": ([STOP, later("The earlier REQUEST_CHANGES is resolved.\nSTOPP aufgehoben: Tests are green.")], [], False),
+    "structured_release_with_reason": (
+        [STOP, later("The earlier REQUEST_CHANGES is resolved.\nSTOPP aufgehoben: Tests are green.")],
+        [],
+        False,
+    ),
     "negated_release_reason_keeps_stop": ([STOP, later("STOPP aufgehoben: noch nicht erledigt")], [], True),
     "request_changes_in_free_text": (
         [comment("instance", "2026-01-01T10:00:00Z", "The previous REQUEST_CHANGES review is resolved.")],
@@ -174,9 +178,7 @@ class Transport:
 
 PROMPTBOARD_8 = [
     comment("github-actions[bot]", "2026-11-22T19:40:09Z", "Welcome! A maintainer will review it soon."),
-    comment(
-        "owner-account", "2026-11-22T19:57:09Z", f"## Zweitprüfung Head `{SHA[:7]}`\nSTOPP: Urteil nicht gemergt."
-    ),
+    comment("owner-account", "2026-11-22T19:57:09Z", f"## Zweitprüfung Head `{SHA[:7]}`\nSTOPP: Urteil nicht gemergt."),
 ]
 LOCK_MASTER_8 = [review("review-instance", "2026-09-22T10:00:00Z", "COMMENTED", "NICHT MERGEN: Tests rot.")]
 
