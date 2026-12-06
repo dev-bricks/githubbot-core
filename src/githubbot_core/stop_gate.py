@@ -1,14 +1,18 @@
 """Stop-signal gate shared by every approve and merge path.
 
-A reviewing instance may stop a pull request in plain text ("STOPP", "NICHT MERGEN",
-"do not merge", "HOLD", ...) in a PR comment, an inline review comment or a review body,
-or with a CHANGES_REQUESTED review. Whatever account posted it, the stop holds
+A reviewing instance may stop a pull request in plain text (``STOPP``, ``NICHT MERGEN``,
+``do not merge``, ``HOLD``, ...) or with a structured marker line (for example
+``STOPP: reason``, ``[HOLD]: reason``, ``REQUEST_CHANGES: reason``) in a PR comment, an
+inline review comment or a review body, or with a CHANGES_REQUESTED review. Mentioning
+``REQUEST_CHANGES`` only in ordinary prose has no effect. Whatever account posted it, the
+stop holds
 ``pr.review`` APPROVE, ``pr.ready`` and ``pr.merge`` until a *later* event lifts it:
 
 * a release line by the same account or by one of ``multi_bot.policy.stop_release_accounts``.
   The line must consist of the formula alone (``STOPP aufgehoben``, ``STOP lifted``,
   ``Merge freigegeben``, ``cleared to merge``; markdown emphasis and a final ``.``/``!``
-  are tolerated). Questions, negations or extra words on that line never count, nor do
+  are tolerated). Questions, negations or extra words (including colon explanations such as
+  ``FREIGABE: ...``) on that line never count, nor do
   blockquote lines (``> ...``, as a quote-reply produces) or lines inside code fences; or
 * a later APPROVED review by the same account on a head that is provably newer than
   every head the stop named (GitHub compare status ``ahead``). A stop that names no
@@ -28,10 +32,16 @@ import re
 from typing import Callable, Iterable, Optional
 
 _NEGATED = re.compile(r"\b(?:kein(?:e[nr]?)?|no|ohne|without)\s+(?:stopp?|hold)\b", re.IGNORECASE)
-_STOP = re.compile(r"\bstopp\b|nicht\s+mergen|do[\s-]+not[\s-]+merge|don'?t\s+merge|\bREQUEST_CHANGES\b", re.IGNORECASE)
+_STOP = re.compile(r"\bstopp\b|nicht\s+mergen|do[\s-]+not[\s-]+merge|don'?t\s+merge", re.IGNORECASE)
 _STOP_UPPER = re.compile(
     r"\b(?:STOP|HOLD)\b"
 )  # English only in capitals, so prose like "stop the job" / "hold on" passes
+_STOP_MARKER_LINE = re.compile(
+    r"(?:\[\s*(?:STOPP|NICHT\s+MERGEN|DO\s+NOT\s+MERGE|DON'T\s+MERGE|HOLD|REQUEST_CHANGES)\s*\]"
+    r"|(?:STOPP|NICHT\s+MERGEN|DO\s+NOT\s+MERGE|DON'T\s+MERGE|HOLD|REQUEST_CHANGES)"
+    r")(?:\s*[:—-]\s*\S.*)?",
+    re.IGNORECASE,
+)
 _RELEASE_LINE = re.compile(
     r"(?:stopp?\s+(?:ist\s+)?(?:aufgehoben|zurückgenommen)|stop\s+(?:lifted|released|withdrawn)"
     r"|merge\s+freigegeben|cleared\s+to\s+merge)[.!]?",
@@ -40,10 +50,13 @@ _RELEASE_LINE = re.compile(
 _SHORT_SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
 
 
-def _release_lines(text: str) -> list[tuple[str, bool]]:
-    """(line, counts as release). Quoted lines, lines in code fences and indented lines never
-    release: a quote-reply repeats someone else's words, a code block shows text instead of
-    saying it. Any line indented by a tab or four spaces counts as an indented code block."""
+def _release_lines(text: str) -> list[tuple[str, bool, bool]]:
+    """Return each line, whether it releases a stop, and whether it may carry a marker.
+
+    Quoted lines, lines in code fences and indented lines are neither releases nor stop markers:
+    a quote-reply repeats someone else's words, and a code block shows text instead of saying it.
+    Any line indented by a tab or four spaces counts as an indented code block.
+    """
     result, fence = [], None
     for raw in text.splitlines():
         stripped = raw.strip()
@@ -51,23 +64,23 @@ def _release_lines(text: str) -> list[tuple[str, bool]]:
         if fence:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
                 fence = None
-            result.append((raw, False))
+            result.append((raw, False, False))
             continue
         if marker:
             fence = marker[1]
-            result.append((raw, False))
+            result.append((raw, False, False))
             continue
-        if raw.startswith(("\t", "    ")):  # ponytail: also hides list-nested lines; strict on purpose
-            result.append((raw, False))
+        if raw.startswith(("\t", "    ")) or stripped.startswith(">"):
+            result.append((raw, False, False))
             continue
         line = re.sub(r"\s+", " ", stripped.strip("*_#").strip())
         # ">" and backticks are deliberately not stripped: a quote line never fullmatches.
-        result.append((raw, bool(_RELEASE_LINE.fullmatch(line))))
+        result.append((raw, bool(_RELEASE_LINE.fullmatch(line)), True))
     return result
 
 
 def _is_release(text: str) -> bool:
-    return any(release for _, release in _release_lines(text))
+    return any(release for _, release, _ in _release_lines(text))
 
 
 def write_denial(kind: str, params: dict, config: dict) -> Optional[str]:
@@ -100,9 +113,16 @@ def write_denial(kind: str, params: dict, config: dict) -> Optional[str]:
 
 
 def _is_stop(text: str) -> bool:
-    rest = "\n".join(line for line, release in _release_lines(text) if not release)
-    rest = _NEGATED.sub(" ", rest)
-    return bool(_STOP.search(rest) or _STOP_UPPER.search(rest))
+    for line, release, may_carry_marker in _release_lines(text):
+        if not may_carry_marker or release:
+            continue
+        stripped = line.strip().strip("*_#").strip()
+        if _STOP_MARKER_LINE.fullmatch(stripped):
+            return True
+        cleaned = _NEGATED.sub(" ", line)
+        if _STOP.search(cleaned) or _STOP_UPPER.search(cleaned):
+            return True
+    return False
 
 
 def _login(item) -> Optional[str]:
