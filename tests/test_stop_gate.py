@@ -389,9 +389,100 @@ def test_hold_message_formulas_are_real_releases():
         assert stop_gate.evaluate([STOP, later(formula)], [], []) is None, formula
 
 
-def test_hyphenated_compound_stop_current_behaviour_decision_pending():
-    # current behaviour, decision pending: a hyphenated compound counts as a stop signal
-    # (fail-closed: a false alarm only holds). Detection is deliberately left unchanged.
-    for text in ("Der Prozess-Stopp ist im Test beschrieben.", "kein Prozess-Stopp nötig"):
-        result = stop_gate.evaluate([comment("instance", "2026-01-01T10:00:00Z", text)], [], [])
-        assert result and "matched 'Stopp'" in result, text
+# Owner decision of 2026-12-12 ("loosen a little"): a hyphenated compound ending in -Stopp and a capitalised
+# STOP/HOLD in the middle of a line no longer hold; "Stopp", "nicht mergen" and STOP/HOLD starting a line do.
+def holds(text):
+    return bool(stop_gate.evaluate([comment("instance", "2026-01-01T10:00:00Z", text)], [], []))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Der Prozess-Stopp ist im Test beschrieben.",
+        "kein Prozess-Stopp nötig",
+        "Ein Not-Stopp wurde getestet.",
+        "Der PROZESS-STOPP wird gemessen.",
+        "Please HOLD this until Monday",
+        "We should STOP here and re-run.",
+        "stop: the job",
+        "stop",
+        "Tests rot.\nPlease HOLD the release.",
+        "Please HOLD this",
+        "Ergebnis: STOP",
+        "Verdikt: HOLD.",
+        "CI rot. HOLD",
+        "policy HOLD",
+        "STOP.MULTI-BOT liegt nicht vor",  # file name, not a signal
+        "STOP.GEMINI",
+        "STOPPED the run",
+        "HOLDING pattern",
+        "STOP_FILE fehlt",
+        "Stop the merge",  # not capitals
+        "Hold this until Monday",
+        "no STOP needed",  # negation wins: STOP is not at the start
+    ],
+)
+def test_loosened_prose_does_not_hold(text):
+    assert not holds(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Stopp, bitte warten",
+        "wir sagen stopp hier",
+        "Stopp-Gate meldet rot.",
+        "Der Prozess-Stopp-Gate ist rot.",  # Stopp not the last part: stays a signal (stricter reading)
+        "Merge-Stopp bis die CI grün ist",  # a merge instruction, not a describing compound
+        "MERGE-STOPP",
+        "merge-stopp bitte",
+        "Mergestopp bis Montag",
+        "Bitte nicht mergen.",
+        "do not merge",
+        "Don't merge yet",
+        "HOLD",
+        "STOP",
+        "STOP: flaky test",
+        "STOP - flaky test",
+        "**STOP**",
+        "[STOP]",
+        "[HOLD]: wait",
+        "[HOLD] wait for fix",  # leading tag, kept as before
+        "STOP!",
+        "Tests rot.\nSTOP: flaky test",
+        "Hold",  # existing case-insensitive marker line, unchanged
+        # STOP/HOLD at the start of the line (after list, heading, emphasis or bracket marks) is an order
+        "HOLD.",
+        "STOP – Grund",  # en dash
+        "HOLD – reason",
+        "STOP—reason",  # em dash
+        "- STOP",
+        "- HOLD: reason",
+        "1. STOP",
+        "2) HOLD",
+        "* HOLD",
+        "## STOP",
+        "**STOP** CI rot",
+        "__HOLD__ wait",
+        "STOP! Tests rot.",
+        "HOLD! CI rot",
+        "STOP; Grund",
+        "STOP (CI rot)",
+        "STOP, CI rot",
+        "STOP?",
+        "STOP because CI red",
+        "HOLD this until Monday",
+        "STOP merging this PR now",
+        "STOP-gap in the gate",
+        "  STOP",
+    ],
+)
+def test_loosened_classes_keep_the_real_signals(text):
+    assert holds(text), text
+
+
+def test_changes_requested_review_and_quotes_unchanged_by_loosening():
+    review_stop = review("instance", "2026-01-01T10:00:00Z", "CHANGES_REQUESTED", "Prozess-Stopp beschrieben.")
+    assert stop_gate.evaluate([], [review_stop], [])
+    assert not holds("> STOP\n> HOLD")
+    assert not holds("```\nSTOP\n```")

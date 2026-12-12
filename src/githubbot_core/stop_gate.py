@@ -1,10 +1,17 @@
 """Stop-signal gate shared by every approve and merge path.
 
-A reviewing instance may stop a pull request in plain text (``STOPP``, ``NICHT MERGEN``,
-``do not merge``, ``HOLD``, ...) or with a structured marker line (for example
-``STOPP: reason``, ``[HOLD]: reason``, ``REQUEST_CHANGES: reason``) in a PR comment, an
+A reviewing instance may stop a pull request in plain text (``Stopp``, ``NICHT MERGEN``,
+``do not merge``) or with a structured marker line (for example ``STOPP: reason``,
+``STOP: reason``, ``[HOLD]: reason``, ``REQUEST_CHANGES: reason``) in a PR comment, an
 inline review comment or a review body, or with a CHANGES_REQUESTED review. Mentioning
-``REQUEST_CHANGES`` only in ordinary prose has no effect. Whatever account posted it, the
+``REQUEST_CHANGES`` only in ordinary prose has no effect. Neither has prose that describes a
+stop instead of giving one: a hyphenated compound ending in ``-Stopp`` (``Prozess-Stopp``,
+``Not-Stopp``; but ``Merge-Stopp`` and ``Mergestopp`` are merge instructions and still hold)
+and a capitalised ``STOP`` or ``HOLD`` inside a sentence (``Please HOLD this``).
+``STOP`` and ``HOLD`` (capitals only) count when the line starts with them, after optional list,
+heading, emphasis or bracket marks, and a separator, punctuation or the end of the line follows
+(``HOLD this until Monday``, ``- STOP: reason``, ``**STOP** CI red``); ``STOPPED``, ``STOP_FILE`` and
+file names such as ``STOP.MULTI-BOT`` do not count. Whatever account posted it, the
 stop holds
 ``pr.review`` APPROVE, ``pr.ready`` and ``pr.merge`` until a *later* event lifts it:
 
@@ -31,11 +38,18 @@ from __future__ import annotations
 import re
 from typing import Callable, Iterable, Optional
 
-_NEGATED = re.compile(r"\b(?:kein(?:e[nr]?)?|no|ohne|without)\s+(?:stopp?|hold)\b", re.IGNORECASE)
-_STOP = re.compile(r"\bstopp\b|nicht\s+mergen|do[\s-]+not[\s-]+merge|don'?t\s+merge", re.IGNORECASE)
-_STOP_UPPER = re.compile(
-    r"\b(?:STOP|HOLD)\b"
-)  # English only in capitals, so prose like "stop the job" / "hold on" passes
+_NEGATED = re.compile(r"\b(?:kein(?:e[nr]?)?|no|ohne|without)\s+stopp\b", re.IGNORECASE)
+# "Stopp" as the last part of a hyphenated compound ("Prozess-Stopp") describes a stop and is no signal;
+# "Stopp-Gate" and "Prozess-Stopp-Gate" (Stopp not last) stay signals, and so does "Merge-Stopp"/"Mergestopp":
+# that is an instruction about the merge itself.
+_STOP = re.compile(
+    r"(?<!\w-)\bstopp\b|\bstopp\b(?=-\w)|\bmerge-?stopp\b|nicht\s+mergen|do[\s-]+not[\s-]+merge|don'?t\s+merge",
+    re.IGNORECASE,
+)
+# STOP/HOLD only in capitals (prose like "stop the job" / "hold on" passes) and only at the start of the line,
+# after optional list/heading/emphasis/bracket marks: "HOLD this until Monday" is an order to the merger,
+# "Please HOLD this" or "Ergebnis: STOP" is prose. Not STOPPED / STOP_FILE / STOP.MULTI-BOT (file names).
+_STOP_UPPER_START = re.compile(r"(?:[-+•]|\d+[.)])?[\s#*_\[]*(?:STOP|HOLD)(?![^\W_]|_+[^\W_]|\.\w)")
 _STOP_MARKER_LINE = re.compile(
     r"(?:\[\s*(?:STOPP|NICHT\s+MERGEN|DO\s+NOT\s+MERGE|DON'T\s+MERGE|HOLD|REQUEST_CHANGES)\s*\]"
     r"|(?:STOPP|NICHT\s+MERGEN|DO\s+NOT\s+MERGE|DON'T\s+MERGE|HOLD|REQUEST_CHANGES)"
@@ -120,10 +134,10 @@ def _stop_match(text: str) -> Optional[str]:
         if not may_carry_marker or release:
             continue
         stripped = line.strip().strip("*_#").strip()
-        if _STOP_MARKER_LINE.fullmatch(stripped):
+        if _STOP_MARKER_LINE.fullmatch(stripped) or _STOP_UPPER_START.match(line.strip()):
             return stripped[:60]
         cleaned = _NEGATED.sub(" ", line)
-        found = _STOP.search(cleaned) or _STOP_UPPER.search(cleaned)
+        found = _STOP.search(cleaned)
         if found:
             return found[0]
     return None
