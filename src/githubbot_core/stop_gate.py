@@ -6,7 +6,8 @@ A reviewing instance may stop a pull request in plain text (``Stopp``, ``NICHT M
 inline review comment or a review body, or with a CHANGES_REQUESTED review. Mentioning
 ``REQUEST_CHANGES`` only in ordinary prose has no effect. Neither has prose that describes a
 stop instead of giving one: a hyphenated compound ending in ``-Stopp`` (``Prozess-Stopp``,
-``Merge-Stopp``) and a capitalised ``STOP`` or ``HOLD`` inside a sentence (``Please HOLD this``).
+``Not-Stopp``; but ``Merge-Stopp`` and ``Mergestopp`` are merge instructions and still hold)
+and a capitalised ``STOP`` or ``HOLD`` inside a sentence (``Please HOLD this``).
 ``STOP`` and ``HOLD`` count as a line of their own: the capitals alone (optionally in brackets,
 with a final ``.``/``!``, or with ``:``/``-`` and a reason), or a line starting with a
 ``[STOP]``/``[HOLD]`` tag. Whatever account posted it, the
@@ -38,9 +39,10 @@ from typing import Callable, Iterable, Optional
 
 _NEGATED = re.compile(r"\b(?:kein(?:e[nr]?)?|no|ohne|without)\s+stopp\b", re.IGNORECASE)
 # "Stopp" as the last part of a hyphenated compound ("Prozess-Stopp") describes a stop and is no signal;
-# "Stopp-Gate" and "Prozess-Stopp-Gate" (Stopp not last) stay signals.
+# "Stopp-Gate" and "Prozess-Stopp-Gate" (Stopp not last) stay signals, and so does "Merge-Stopp"/"Mergestopp":
+# that is an instruction about the merge itself.
 _STOP = re.compile(
-    r"(?<!\w-)\bstopp\b|\bstopp\b(?=-\w)|nicht\s+mergen|do[\s-]+not[\s-]+merge|don'?t\s+merge",
+    r"(?<!\w-)\bstopp\b|\bstopp\b(?=-\w)|\bmerge-?stopp\b|nicht\s+mergen|do[\s-]+not[\s-]+merge|don'?t\s+merge",
     re.IGNORECASE,
 )
 # STOP/HOLD only in capitals (prose like "stop the job" / "hold on" passes) and only as a line of their own:

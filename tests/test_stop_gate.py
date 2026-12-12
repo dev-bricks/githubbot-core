@@ -400,7 +400,7 @@ def holds(text):
     [
         "Der Prozess-Stopp ist im Test beschrieben.",
         "kein Prozess-Stopp nötig",
-        "Ein Not-Stopp und ein Merge-Stopp wurden getestet.",
+        "Ein Not-Stopp wurde getestet.",
         "Der PROZESS-STOPP wird gemessen.",
         "Please HOLD this until Monday",
         "We should STOP here and re-run.",
@@ -421,6 +421,10 @@ def test_loosened_prose_does_not_hold(text):
         "wir sagen stopp hier",
         "Stopp-Gate meldet rot.",
         "Der Prozess-Stopp-Gate ist rot.",  # Stopp not the last part: stays a signal (stricter reading)
+        "Merge-Stopp bis die CI grün ist",  # a merge instruction, not a describing compound
+        "MERGE-STOPP",
+        "merge-stopp bitte",
+        "Mergestopp bis Montag",
         "Bitte nicht mergen.",
         "do not merge",
         "Don't merge yet",
