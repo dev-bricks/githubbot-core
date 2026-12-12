@@ -18,6 +18,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), [Semantic Vers
 
 ### Geändert / Changed
 
+- STOPP-Gate, Zeilenanfang erweitert: Vor einem großgeschriebenen `STOP`/`HOLD` am Zeilenanfang darf jetzt beliebige Dekoration aus Nicht-Buchstaben und Nicht-Ziffern stehen
+  (Emoji wie `🛑 HOLD`, `⛔ STOP: CI rot`, Gedankenstriche, `!!!`, `->`), höchstens ein Aufzählungszeichen (`1.`, `12)`, `a)`) und höchstens ein Aufgabenkästchen (`- [x] STOP`).
+  Kein Stopp bleiben Marker nach Anführungszeichen, `(`, Backtick, `~` und `>` (Zitat) sowie HTML (`<b>STOP</b>`), außerdem `ab) STOP`, `Ergebnis: STOP`, `STOPPED`, `STOP.MULTI-BOT`.
+  Gegenüber dem Stand nach der Lockerung wird nichts lockerer. / Stop gate, line start widened: a capitalised `STOP`/`HOLD` at the start of a line may now follow any run of
+  non-alphanumeric decoration (emoji such as `🛑 HOLD`, dashes, `!!!`, `->`), at most one enumerator (`1.`, `12)`, `a)`) and at most one task box (`- [x] STOP`). A marker after quotation
+  marks, `(`, a backtick, `~` or `>` (quote), HTML (`<b>STOP</b>`), `ab) STOP`, `Ergebnis: STOP`, `STOPPED` and `STOP.MULTI-BOT` still do not count. Nothing becomes looser than before.
 - STOPP-Gate, Entscheidung des Eigentümers vom 12.12.2026 („etwas lockern“): Zwei Arten von Fließtext lösen kein Stoppsignal mehr aus: ein Bindestrich-Kompositum
   mit „Stopp“ als hinterem Teil (`Prozess-Stopp`, `Not-Stopp`; `Merge-Stopp` und `Mergestopp` sind Merge-Anweisungen und bleiben Treffer) und ein großgeschriebenes `STOP` oder `HOLD` mitten in der Zeile
   (`Please HOLD this`, `Ergebnis: STOP`). `STOP` und `HOLD` (nur Großbuchstaben) gelten weiter, wenn die Zeile damit beginnt, auch nach Listen-, Überschriften-, Hervorhebungs-

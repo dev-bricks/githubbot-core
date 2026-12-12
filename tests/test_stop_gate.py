@@ -486,3 +486,84 @@ def test_changes_requested_review_and_quotes_unchanged_by_loosening():
     assert stop_gate.evaluate([], [review_stop], [])
     assert not holds("> STOP\n> HOLD")
     assert not holds("```\nSTOP\n```")
+
+
+# Line-start decoration: a symbol, a dash bullet, one enumerator or one task box before STOP/HOLD does not hide the order.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "⛔ STOP: CI rot",
+        "🛑 HOLD",
+        "🛑 **HOLD** – bitte warten",
+        "– STOP",
+        "— HOLD: reason",
+        "- [x] STOP",
+        "* [ ] HOLD",
+        "- [X] STOP",
+        "a) STOP",
+        "B. HOLD",
+        "2) HOLD until Monday",
+        "12) STOP",
+        "!!! STOP",
+        "-> HOLD",
+        "--> STOP",
+        "=> HOLD",
+        "🚨🚨 STOP",
+        "• STOP",
+        "- 1. STOP",
+        "1. [x] STOP",
+        "[ ] STOP",
+        "[STOP]",
+        "[ STOP ]",
+        "{HOLD}",
+        "<<STOP>>",
+        "✅ HOLD: wait",
+        "Tests rot.\n🛑 STOP: flaky",
+        "Tests rot.\r\n⛔ HOLD\r\nGrund folgt",
+    ],
+)
+def test_decorated_line_start_marker_holds(text):
+    assert holds(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "~~STOP~~",
+        '"STOP" is the marker word',
+        "„HOLD“ steht im Log",
+        "'STOP' ist ein Wort",
+        "«STOP» im Text",
+        "(STOP is not needed)",
+        "`STOP` is the marker",
+        "> STOP",
+        "- > STOP",
+        "-> > HOLD",
+        "<b>STOP</b>",
+        "ab) STOP",
+        "1.1 STOP",
+        "- [x] [ ] STOP",
+        "1. 2. STOP",
+        "Ergebnis: STOP",
+        "Please HOLD this",
+        "⛔ STOP.MULTI-BOT fehlt",
+        "🛑 STOPPED",
+        "🛑 STOP_FILE fehlt",
+        "- [x] HOLDING pattern",
+        "🛑 Stop the merge",
+    ],
+)
+def test_quoted_mentioned_or_prose_marker_does_not_hold(text):
+    assert not holds(text), text
+
+
+@pytest.mark.parametrize(
+    "unit", ["🛑", " ", "*", "#", "_", "[", "1", "- ", "[ ] ", "1. ", "a) ", ")", "-", ">", "1234567890"]
+)
+def test_decoration_pattern_is_linear_on_long_lines(unit):
+    import time
+
+    for tail in ("", "x", "STOPPED"):
+        start = time.perf_counter()
+        holds(unit * 50_000 + tail)
+        assert time.perf_counter() - start < 3, unit

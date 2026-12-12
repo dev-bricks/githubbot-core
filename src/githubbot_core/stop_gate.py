@@ -8,10 +8,16 @@ inline review comment or a review body, or with a CHANGES_REQUESTED review. Ment
 stop instead of giving one: a hyphenated compound ending in ``-Stopp`` (``Prozess-Stopp``,
 ``Not-Stopp``; but ``Merge-Stopp`` and ``Mergestopp`` are merge instructions and still hold)
 and a capitalised ``STOP`` or ``HOLD`` inside a sentence (``Please HOLD this``).
-``STOP`` and ``HOLD`` (capitals only) count when the line starts with them, after optional list,
-heading, emphasis or bracket marks, and a separator, punctuation or the end of the line follows
-(``HOLD this until Monday``, ``- STOP: reason``, ``**STOP** CI red``); ``STOPPED``, ``STOP_FILE`` and
-file names such as ``STOP.MULTI-BOT`` do not count. Whatever account posted it, the
+``STOP`` and ``HOLD`` (capitals only) count when the line starts with them, after optional
+decoration, and a separator, punctuation or the end of the line follows (``HOLD this until
+Monday``, ``- STOP: reason``, ``**STOP** CI red``). Decoration is any run of characters that are
+neither letters nor digits (emoji such as ``🛑 HOLD``, dashes, ``!!!``, ``->``, emphasis,
+brackets), at most one enumerator (``1.``, ``12)``, ``a)``) and at most one task box (``[x]``).
+It is not decoration to quote, code or mention: ``>`` (except as an arrow after ``-``/``=``),
+a backtick, quotation marks, ``(`` and ``~`` before the marker (``"STOP" is a word``,
+``(STOP is not needed)``, ``~~STOP~~``) mean no stop; neither does HTML (``<b>STOP</b>``).
+``STOPPED``, ``STOP_FILE`` and file names such as ``STOP.MULTI-BOT`` do not count. Whatever
+account posted it, the
 stop holds
 ``pr.review`` APPROVE, ``pr.ready`` and ``pr.merge`` until a *later* event lifts it:
 
@@ -47,9 +53,16 @@ _STOP = re.compile(
     re.IGNORECASE,
 )
 # STOP/HOLD only in capitals (prose like "stop the job" / "hold on" passes) and only at the start of the line,
-# after optional list/heading/emphasis/bracket marks: "HOLD this until Monday" is an order to the merger,
-# "Please HOLD this" or "Ergebnis: STOP" is prose. Not STOPPED / STOP_FILE / STOP.MULTI-BOT (file names).
-_STOP_UPPER_START = re.compile(r"(?:[-+•]|\d+[.)])?[\s#*_\[]*(?:STOP|HOLD)(?![^\W_]|_+[^\W_]|\.\w)")
+# after decoration: "HOLD this until Monday" is an order to the merger, "Please HOLD this" or "Ergebnis: STOP" is prose.
+# Not STOPPED / STOP_FILE / STOP.MULTI-BOT (file names).
+# Decoration = any run of non-alphanumeric characters (emoji, dashes, bullets, emphasis, brackets, whitespace), then at
+# most one enumerator ("1." "12)" "a)") and at most one task box ("[x]"), each followed by more of the same run.
+# Not decoration: quote ">" (except as an arrow after "-" or "="), backtick, quotation marks, "(" and "~": a marker there
+# is mentioned, quoted or struck out, not given. The run never swallows a task box, so there is one way to match (linear).
+_DECO = r"(?:(?![>`\"'„“”‚‘’«»(~]|\[[ xX]\])[\W_]|(?<=[-=])>)*"
+_STOP_UPPER_START = re.compile(
+    rf"{_DECO}(?:(?:\d+|[^\W\d_])[.)]{_DECO})?(?:\[[ xX]\]{_DECO})?(?:STOP|HOLD)(?![^\W_]|_+[^\W_]|\.\w)"
+)
 _STOP_MARKER_LINE = re.compile(
     r"(?:\[\s*(?:STOPP|NICHT\s+MERGEN|DO\s+NOT\s+MERGE|DON'T\s+MERGE|HOLD|REQUEST_CHANGES)\s*\]"
     r"|(?:STOPP|NICHT\s+MERGEN|DO\s+NOT\s+MERGE|DON'T\s+MERGE|HOLD|REQUEST_CHANGES)"
