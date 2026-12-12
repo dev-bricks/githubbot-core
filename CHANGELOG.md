@@ -16,6 +16,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), [Semantic Vers
   Der Beleg steht im Receipt (`proof: content`, `proved_files`). / `pr.close`: second integration proof by content equality for squash and rewritten
   merges (see the German text); the receipt names the proof.
 
+### Geändert / Changed
+
+- STOPP-Gate, Entscheidung des Eigentümers vom 12.12.2026 („etwas lockern“): Zwei Arten von Fließtext lösen kein Stoppsignal mehr aus: ein Bindestrich-Kompositum
+  mit „Stopp“ als hinterem Teil (`Prozess-Stopp`, `Merge-Stopp`) und ein großgeschriebenes `STOP` oder `HOLD` mitten im Satz (`Please HOLD this`). `STOP` und `HOLD`
+  gelten weiter als eigene Zeile (nur Großbuchstaben, wahlweise in eckigen Klammern, mit `.`/`!` oder mit `:`/Gedankenstrich und Grund, oder als führendes
+  `[STOP]`/`[HOLD]`); `STOP` ist als eigenzeiliger Marker neu. Unverändert: „Stopp“ als eigenes Wort (auch `Stopp-Gate`), „nicht mergen“, „do not merge“,
+  „don't merge“, Negationen, Marker-Zeilen, CHANGES_REQUESTED-Reviews, Zitat- und Codeblock-Behandlung, fail-closed bei Lesefehlern. / Stop gate, owner decision of
+  2026-12-12: a hyphenated compound ending in `-Stopp` and a capitalised `STOP`/`HOLD` inside a sentence no longer count as a stop signal; `STOP`/`HOLD` on a line
+  of their own (capitals only; optionally bracketed, with `.`/`!`, or with `:`/dash and a reason; or a leading `[STOP]`/`[HOLD]` tag) still do, and `STOP` is a new
+  own-line marker. Unchanged: the word `Stopp`, `nicht mergen`/`do not merge`/`don't merge`, negations, marker lines, CHANGES_REQUESTED reviews, quote and code-block handling.
+
 ## [0.3.0] - 2026-11-30
 
 ### Geändert / Changed

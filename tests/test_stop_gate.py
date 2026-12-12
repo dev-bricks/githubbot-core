@@ -389,9 +389,60 @@ def test_hold_message_formulas_are_real_releases():
         assert stop_gate.evaluate([STOP, later(formula)], [], []) is None, formula
 
 
-def test_hyphenated_compound_stop_current_behaviour_decision_pending():
-    # current behaviour, decision pending: a hyphenated compound counts as a stop signal
-    # (fail-closed: a false alarm only holds). Detection is deliberately left unchanged.
-    for text in ("Der Prozess-Stopp ist im Test beschrieben.", "kein Prozess-Stopp nötig"):
-        result = stop_gate.evaluate([comment("instance", "2026-01-01T10:00:00Z", text)], [], [])
-        assert result and "matched 'Stopp'" in result, text
+# Owner decision of 2026-12-12 ("loosen a little"): a hyphenated compound ending in -Stopp and a capitalised
+# STOP/HOLD inside a sentence no longer hold; "Stopp", "nicht mergen" and STOP/HOLD on a line of their own do.
+def holds(text):
+    return bool(stop_gate.evaluate([comment("instance", "2026-01-01T10:00:00Z", text)], [], []))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Der Prozess-Stopp ist im Test beschrieben.",
+        "kein Prozess-Stopp nötig",
+        "Ein Not-Stopp und ein Merge-Stopp wurden getestet.",
+        "Der PROZESS-STOPP wird gemessen.",
+        "Please HOLD this until Monday",
+        "We should STOP here and re-run.",
+        "HOLD this until Monday",
+        "stop: the job",
+        "stop",
+        "Tests rot.\nPlease HOLD the release.",
+    ],
+)
+def test_loosened_prose_does_not_hold(text):
+    assert not holds(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Stopp, bitte warten",
+        "wir sagen stopp hier",
+        "Stopp-Gate meldet rot.",
+        "Der Prozess-Stopp-Gate ist rot.",  # Stopp not the last part: stays a signal (stricter reading)
+        "Bitte nicht mergen.",
+        "do not merge",
+        "Don't merge yet",
+        "HOLD",
+        "STOP",
+        "STOP: flaky test",
+        "STOP - flaky test",
+        "**STOP**",
+        "[STOP]",
+        "[HOLD]: wait",
+        "[HOLD] wait for fix",  # leading tag, kept as before
+        "STOP!",
+        "Tests rot.\nSTOP: flaky test",
+        "Hold",  # existing case-insensitive marker line, unchanged
+    ],
+)
+def test_loosened_classes_keep_the_real_signals(text):
+    assert holds(text), text
+
+
+def test_changes_requested_review_and_quotes_unchanged_by_loosening():
+    review_stop = review("instance", "2026-01-01T10:00:00Z", "CHANGES_REQUESTED", "Prozess-Stopp beschrieben.")
+    assert stop_gate.evaluate([], [review_stop], [])
+    assert not holds("> STOP\n> HOLD")
+    assert not holds("```\nSTOP\n```")
