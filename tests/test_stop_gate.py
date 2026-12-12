@@ -390,7 +390,7 @@ def test_hold_message_formulas_are_real_releases():
 
 
 # Owner decision of 2026-12-12 ("loosen a little"): a hyphenated compound ending in -Stopp and a capitalised
-# STOP/HOLD inside a sentence no longer hold; "Stopp", "nicht mergen" and STOP/HOLD on a line of their own do.
+# STOP/HOLD in the middle of a line no longer hold; "Stopp", "nicht mergen" and STOP/HOLD starting a line do.
 def holds(text):
     return bool(stop_gate.evaluate([comment("instance", "2026-01-01T10:00:00Z", text)], [], []))
 
@@ -404,10 +404,22 @@ def holds(text):
         "Der PROZESS-STOPP wird gemessen.",
         "Please HOLD this until Monday",
         "We should STOP here and re-run.",
-        "HOLD this until Monday",
         "stop: the job",
         "stop",
         "Tests rot.\nPlease HOLD the release.",
+        "Please HOLD this",
+        "Ergebnis: STOP",
+        "Verdikt: HOLD.",
+        "CI rot. HOLD",
+        "policy HOLD",
+        "STOP.MULTI-BOT liegt nicht vor",  # file name, not a signal
+        "STOP.GEMINI",
+        "STOPPED the run",
+        "HOLDING pattern",
+        "STOP_FILE fehlt",
+        "Stop the merge",  # not capitals
+        "Hold this until Monday",
+        "no STOP needed",  # negation wins: STOP is not at the start
     ],
 )
 def test_loosened_prose_does_not_hold(text):
@@ -439,6 +451,30 @@ def test_loosened_prose_does_not_hold(text):
         "STOP!",
         "Tests rot.\nSTOP: flaky test",
         "Hold",  # existing case-insensitive marker line, unchanged
+        # STOP/HOLD at the start of the line (after list, heading, emphasis or bracket marks) is an order
+        "HOLD.",
+        "STOP – Grund",  # en dash
+        "HOLD – reason",
+        "STOP—reason",  # em dash
+        "- STOP",
+        "- HOLD: reason",
+        "1. STOP",
+        "2) HOLD",
+        "* HOLD",
+        "## STOP",
+        "**STOP** CI rot",
+        "__HOLD__ wait",
+        "STOP! Tests rot.",
+        "HOLD! CI rot",
+        "STOP; Grund",
+        "STOP (CI rot)",
+        "STOP, CI rot",
+        "STOP?",
+        "STOP because CI red",
+        "HOLD this until Monday",
+        "STOP merging this PR now",
+        "STOP-gap in the gate",
+        "  STOP",
     ],
 )
 def test_loosened_classes_keep_the_real_signals(text):

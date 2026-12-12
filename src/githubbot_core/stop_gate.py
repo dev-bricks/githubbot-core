@@ -8,9 +8,10 @@ inline review comment or a review body, or with a CHANGES_REQUESTED review. Ment
 stop instead of giving one: a hyphenated compound ending in ``-Stopp`` (``Prozess-Stopp``,
 ``Not-Stopp``; but ``Merge-Stopp`` and ``Mergestopp`` are merge instructions and still hold)
 and a capitalised ``STOP`` or ``HOLD`` inside a sentence (``Please HOLD this``).
-``STOP`` and ``HOLD`` count as a line of their own: the capitals alone (optionally in brackets,
-with a final ``.``/``!``, or with ``:``/``-`` and a reason), or a line starting with a
-``[STOP]``/``[HOLD]`` tag. Whatever account posted it, the
+``STOP`` and ``HOLD`` (capitals only) count when the line starts with them, after optional list,
+heading, emphasis or bracket marks, and a separator, punctuation or the end of the line follows
+(``HOLD this until Monday``, ``- STOP: reason``, ``**STOP** CI red``); ``STOPPED``, ``STOP_FILE`` and
+file names such as ``STOP.MULTI-BOT`` do not count. Whatever account posted it, the
 stop holds
 ``pr.review`` APPROVE, ``pr.ready`` and ``pr.merge`` until a *later* event lifts it:
 
@@ -45,9 +46,10 @@ _STOP = re.compile(
     r"(?<!\w-)\bstopp\b|\bstopp\b(?=-\w)|\bmerge-?stopp\b|nicht\s+mergen|do[\s-]+not[\s-]+merge|don'?t\s+merge",
     re.IGNORECASE,
 )
-# STOP/HOLD only in capitals (prose like "stop the job" / "hold on" passes) and only as a line of their own:
-# the word alone, optionally with ":"/dash and a reason or a final ".!", or a leading [STOP]/[HOLD] tag.
-_STOP_UPPER_LINE = re.compile(r"\[\s*(?:STOP|HOLD)\s*\]|(?:STOP|HOLD)(?:\s*[:—-].*|[.!]*)\Z")
+# STOP/HOLD only in capitals (prose like "stop the job" / "hold on" passes) and only at the start of the line,
+# after optional list/heading/emphasis/bracket marks: "HOLD this until Monday" is an order to the merger,
+# "Please HOLD this" or "Ergebnis: STOP" is prose. Not STOPPED / STOP_FILE / STOP.MULTI-BOT (file names).
+_STOP_UPPER_START = re.compile(r"(?:[-+•]|\d+[.)])?[\s#*_\[]*(?:STOP|HOLD)(?![^\W_]|_+[^\W_]|\.\w)")
 _STOP_MARKER_LINE = re.compile(
     r"(?:\[\s*(?:STOPP|NICHT\s+MERGEN|DO\s+NOT\s+MERGE|DON'T\s+MERGE|HOLD|REQUEST_CHANGES)\s*\]"
     r"|(?:STOPP|NICHT\s+MERGEN|DO\s+NOT\s+MERGE|DON'T\s+MERGE|HOLD|REQUEST_CHANGES)"
@@ -132,7 +134,7 @@ def _stop_match(text: str) -> Optional[str]:
         if not may_carry_marker or release:
             continue
         stripped = line.strip().strip("*_#").strip()
-        if _STOP_MARKER_LINE.fullmatch(stripped) or _STOP_UPPER_LINE.match(stripped):
+        if _STOP_MARKER_LINE.fullmatch(stripped) or _STOP_UPPER_START.match(line.strip()):
             return stripped[:60]
         cleaned = _NEGATED.sub(" ", line)
         found = _STOP.search(cleaned)
