@@ -48,6 +48,8 @@ _RELEASE_LINE = re.compile(
     re.IGNORECASE,
 )
 _SHORT_SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
+# The accepted release formulas as shown in the HOLD reason; a test keeps them in step with _RELEASE_LINE.
+RELEASE_FORMULAS = ("STOPP aufgehoben", "STOP lifted", "Merge freigegeben", "cleared to merge")
 
 
 def _release_lines(text: str) -> list[tuple[str, bool, bool]]:
@@ -112,23 +114,47 @@ def write_denial(kind: str, params: dict, config: dict) -> Optional[str]:
     return None
 
 
-def _is_stop(text: str) -> bool:
+def _stop_match(text: str) -> Optional[str]:
+    """Return the text that makes ``text`` a stop signal, or ``None``."""
     for line, release, may_carry_marker in _release_lines(text):
         if not may_carry_marker or release:
             continue
         stripped = line.strip().strip("*_#").strip()
         if _STOP_MARKER_LINE.fullmatch(stripped):
-            return True
+            return stripped[:60]
         cleaned = _NEGATED.sub(" ", line)
-        if _STOP.search(cleaned) or _STOP_UPPER.search(cleaned):
-            return True
-    return False
+        found = _STOP.search(cleaned) or _STOP_UPPER.search(cleaned)
+        if found:
+            return found[0]
+    return None
+
+
+def _is_stop(text: str) -> bool:
+    return _stop_match(text) is not None
+
+
+def _hold_message(login: str, stop: tuple, owners: set[str]) -> str:
+    """Build the HOLD reason: who stopped, what triggered it and how it is lifted."""
+    at, _, trigger = stop
+    formulas = " / ".join(f'"{formula}"' for formula in RELEASE_FORMULAS)
+    lifters = f"by {login!r}" + (f" or by one of {sorted(owners)} (stop_release_accounts)" if owners else "")
+    return (
+        f"stop signal by {login!r} at {at} is not lifted; approve/merge HOLD; trigger: {trigger}; "
+        f"lift: a later line consisting only of {formulas} {lifters}, "
+        f"or a later APPROVED review by {login!r} on a provably newer head than the stop named"
+    )
 
 
 def _login(item) -> Optional[str]:
     user = item.get("user") if isinstance(item, dict) else None
     login = user.get("login") if isinstance(user, dict) else None
     return login.casefold() if isinstance(login, str) and login.strip() else None
+
+
+def _ref(item: dict) -> Optional[str]:
+    """Link or id of a comment or review, as far as the API item carries one."""
+    url, number = item.get("html_url"), item.get("id")
+    return url if isinstance(url, str) and url else (f"id {number}" if isinstance(number, int) else None)
 
 
 def evaluate(
@@ -155,7 +181,7 @@ def evaluate(
         if not login or not isinstance(at, str) or not isinstance(body, str):
             return "pull request comment unreadable; refusing approve/merge"
         commit = item.get("original_commit_id") or item.get("commit_id")
-        events.append((at, "comment", login, body, commit if isinstance(commit, str) else None))
+        events.append((at, "comment", login, body, commit if isinstance(commit, str) else None, _ref(item)))
     for item in reviews:
         login, state = _login(item), (item or {}).get("state")
         if state in ("PENDING", "DISMISSED"):
@@ -163,12 +189,13 @@ def evaluate(
         at, body, commit = item.get("submitted_at"), item.get("body") or "", item.get("commit_id")
         if not login or not isinstance(at, str) or not isinstance(body, str) or not isinstance(commit, str):
             return "pull request review unreadable; refusing approve/merge"
-        events.append((at, state, login, body, commit))
+        events.append((at, state, login, body, commit, _ref(item)))
     events.sort(key=lambda event: event[0])
 
-    stops: dict[str, tuple] = {}  # login -> (at, named heads)
-    for at, kind, login, body, commit in events:
-        stop_text = _is_stop(body)
+    stops: dict[str, tuple] = {}  # login -> (at, named heads, trigger description)
+    for at, kind, login, body, commit, ref in events:
+        word = _stop_match(body)
+        stop_text = word is not None
         if kind == "APPROVED" and not stop_text:
             named = stops.get(login, (None, set()))[1]
             if login != writer and named and all(is_newer(head, commit) for head in named):
@@ -178,15 +205,17 @@ def evaluate(
             named = set(_SHORT_SHA.findall(body))
             if commit:
                 named.add(commit)
-            stops[login] = (at, named)
+            label = "comment" if kind == "comment" else f"{kind} review"
+            what = f"{label} {ref}" if ref else label
+            stops[login] = (at, named, f"{what}, matched {word!r}" if word else what)
         elif _is_release(body):
             if login in owners:
                 stops.clear()
             stops.pop(login, None)
     if not stops:
         return None
-    login, (at, _) = min(stops.items(), key=lambda item: item[1][0])
-    return f"stop signal by {login!r} at {at} is not lifted; approve/merge HOLD"
+    login, stop = min(stops.items(), key=lambda item: item[1][0])
+    return _hold_message(login, stop, owners)
 
 
 def hold_reason(transport, repo: str, number: int, config: dict, pull: Optional[dict] = None) -> Optional[str]:

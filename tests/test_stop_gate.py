@@ -361,3 +361,37 @@ def test_partial_subset_review_claim_cannot_approve_without_full_suite():
     )
     assert actions.apply([comment_only], transport, config())["receipts"][0]["status"] == "applied"
     assert approve(Transport([]))["receipts"][0]["status"] == "applied"
+
+
+def test_hold_message_names_trigger_word_and_lift_path():
+    link = "https://github.com/example-org/example-repo/pull/7#issuecomment-1"
+    stop = {**comment("instance", "2026-01-01T10:00:00Z", "Tests rot, STOPP."), "html_url": link, "id": 1}
+    message = stop_gate.evaluate([stop], [], ["owner"], merge_account="example-bot", is_newer=newer)
+    assert message.startswith("stop signal by 'instance' at 2026-01-01T10:00:00Z is not lifted; approve/merge HOLD")
+    assert f"trigger: comment {link}, matched 'STOPP'" in message
+    assert all(f'"{formula}"' in message for formula in stop_gate.RELEASE_FORMULAS)
+    assert "by 'instance' or by one of ['owner'] (stop_release_accounts)" in message
+    assert "APPROVED review by 'instance' on a provably newer head" in message
+
+
+def test_hold_message_without_link_or_release_accounts():
+    marker = {**comment("instance", "2026-01-01T10:00:00Z", "[HOLD]: wait"), "id": 5}
+    message = stop_gate.evaluate([marker], [], [], merge_account="example-bot", is_newer=newer)
+    assert "trigger: comment id 5, matched '[HOLD]: wait'" in message
+    assert "stop_release_accounts" not in message
+    review_stop = review("instance", "2026-01-01T10:00:00Z", "CHANGES_REQUESTED")
+    assert "trigger: CHANGES_REQUESTED review;" in stop_gate.evaluate([], [review_stop], [], is_newer=newer)
+
+
+def test_hold_message_formulas_are_real_releases():
+    for formula in stop_gate.RELEASE_FORMULAS:
+        assert stop_gate._is_release(formula), formula
+        assert stop_gate.evaluate([STOP, later(formula)], [], []) is None, formula
+
+
+def test_hyphenated_compound_stop_current_behaviour_decision_pending():
+    # current behaviour, decision pending: a hyphenated compound counts as a stop signal
+    # (fail-closed: a false alarm only holds). Detection is deliberately left unchanged.
+    for text in ("Der Prozess-Stopp ist im Test beschrieben.", "kein Prozess-Stopp nötig"):
+        result = stop_gate.evaluate([comment("instance", "2026-01-01T10:00:00Z", text)], [], [])
+        assert result and "matched 'Stopp'" in result, text
